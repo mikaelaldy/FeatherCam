@@ -55,6 +55,7 @@ class StreamService : Service() {
         val sensorOrientation: Int = 0,
         val previewSize: Size? = null,
         val error: String? = null,
+        val format: StreamFormat? = null,
     ) {
         val status: String get() = when {
             !running -> "Stopped"
@@ -413,6 +414,7 @@ class StreamService : Service() {
             running, server?.connected == true, blackout, changing, lens?.capability?.label,
             lenses.any { it.capability.facing == "back" } && lenses.any { it.capability.facing == "front" },
             lens?.capability?.facing == "front", lens?.orientation ?: 0, previewSize, errorMessage,
+            format = active?.mode?.format,
         )
         val previous = snapshot
         if (next == previous) return

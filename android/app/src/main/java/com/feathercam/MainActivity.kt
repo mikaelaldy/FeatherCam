@@ -1,6 +1,7 @@
 package com.feathercam
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.BroadcastReceiver
@@ -45,17 +46,21 @@ import java.net.Inet4Address
 
 class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var content: ScrollView
-    private lateinit var badge: TextView
+    private val statusDot = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private lateinit var statusText: TextView
     private lateinit var preview: TextureView
+    private lateinit var previewEmpty: LinearLayout
+    private lateinit var previewTitle: TextView
     private lateinit var previewHint: TextView
     private lateinit var lensLabel: TextView
+    private lateinit var formatLabel: TextView
     private lateinit var startStop: Button
     private lateinit var flip: Button
     private lateinit var blackoutButton: Button
     private lateinit var message: TextView
     private lateinit var address: TextView
     private lateinit var qr: QrView
-    private lateinit var blackoutOverlay: View
+    private lateinit var blackoutOverlay: BlackoutView
     private var binder: StreamService.LocalBinder? = null
     private var previewOwner: StreamService.LocalBinder? = null
     private var binding = false
@@ -150,27 +155,35 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun buildUi() {
-        val root = FrameLayout(this).apply { setBackgroundColor(BACKGROUND) }
+        val root = FrameLayout(this).apply { setBackgroundColor(STUDIO_BG) }
         content = ScrollView(this).apply { isFillViewport = true }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(18), dp(20), dp(20))
+            setPadding(dp(16), dp(16), dp(16), dp(24))
         }
         val top = row()
-        top.addView(label("FeatherCam", 29, INK).apply {
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        badge = label("", 13, ACCENT).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = shape(PANEL, 20)
+        top.addView(label(getString(R.string.app_name), 18f, INK).apply {
+            typeface = semibold()
+            letterSpacing = -0.015f
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        top.addView(View(this).apply {
+            background = statusDot
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+        statusText = label("", LABEL_SIZE, MUTED).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        top.addView(badge)
+        top.addView(statusText)
         panel.addView(top, block(0))
 
-        val finder = FrameLayout(this).apply {
-            background = shape(Color.BLACK, 10)
+        val finder = object : FrameLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val height = MeasureSpec.getSize(widthMeasureSpec) * 9 / 16
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            }
+        }.apply {
+            background = shape(STUDIO_BG, 10)
+            foreground = shape(Color.TRANSPARENT, 10, STUDIO_BORDER)
             clipToOutline = true
         }
         preview = TextureView(this).apply {
@@ -179,49 +192,66 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         finder.addView(preview, FrameLayout.LayoutParams(-1, -1))
-        previewHint = label("", 14, MUTED).apply { gravity = Gravity.CENTER }
-        finder.addView(previewHint, FrameLayout.LayoutParams(-1, -1))
-        lensLabel = label("", 13, INK).apply {
-            setPadding(dp(9), dp(4), dp(9), dp(4))
-            background = shape(0xe6101213.toInt(), 6)
+        previewEmpty = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(STUDIO_BG)
+            setPadding(dp(12), 0, dp(12), 0)
         }
-        finder.addView(lensLabel, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
-            marginStart = dp(10)
-            bottomMargin = dp(10)
-        })
-        panel.addView(finder, block(20, minOf(260, (resources.configuration.screenWidthDp - 40) * 9 / 16)))
+        previewTitle = label("", BODY_SIZE, INK).apply { gravity = Gravity.CENTER }
+        previewHint = label("Tap Start camera, then connect over USB or Wi-Fi.", LABEL_SIZE, MUTED).apply {
+            gravity = Gravity.CENTER
+        }
+        previewEmpty.addView(previewTitle)
+        previewEmpty.addView(previewHint, block(4))
+        finder.addView(previewEmpty, FrameLayout.LayoutParams(-1, -1))
+        panel.addView(finder, block(16))
 
-        startStop = action("Start streaming", primary = true) {
+        val metadata = row()
+        lensLabel = label("", LABEL_SIZE, MUTED)
+        formatLabel = label("", LABEL_SIZE, MUTED).apply {
+            gravity = Gravity.END
+            fontFeatureSettings = "tnum"
+        }
+        metadata.addView(lensLabel, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        metadata.addView(formatLabel)
+        panel.addView(metadata, block(8))
+
+        startStop = action("Start camera", primary = true) {
             if (state.running) stopStreaming() else askForCamera()
         }
-        panel.addView(startStop, block(14))
+        panel.addView(startStop, block(16))
 
         val actions = row()
-        flip = action("Flip camera") { binder?.flipCamera() }
-        blackoutButton = action("Blackout") { binder?.toggleBlackout() }
+        flip = action("Flip lens") { binder?.flipCamera() }
+        blackoutButton = action("Blackout mode") { binder?.toggleBlackout() }
         actions.addView(flip, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
         actions.addView(blackoutButton, LinearLayout.LayoutParams(0, -2, 1f))
         panel.addView(actions, block(8))
 
-        message = label("", 14, ERROR).apply {
+        message = label("", BODY_SIZE, INK).apply {
+            background = shape(STUDIO_SURFACE, 10, DANGER)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
         panel.addView(message, block(12))
 
-        panel.addView(View(this).apply { setBackgroundColor(PANEL) }, block(20, 1))
+        panel.addView(View(this).apply { setBackgroundColor(STUDIO_BORDER) }, block(16, 1))
         val connection = row()
         val connectionText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        connectionText.addView(label("LAN address", 16, INK).apply {
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        })
-        address = label("", 14, MUTED).apply {
-            typeface = Typeface.MONOSPACE
+        connectionText.addView(label("Wi-Fi address", LABEL_SIZE, MUTED))
+        address = label("", BODY_SIZE, INK).apply {
+            fontFeatureSettings = "tnum"
             setTextIsSelectable(true)
         }
-        connectionText.addView(address, block(5))
+        connectionText.addView(address, block(4))
+        connectionText.addView(label("USB connects automatically", LABEL_SIZE, MUTED), block(4))
         connection.addView(connectionText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(12) })
-        qr = QrView(this)
+        qr = QrView(this).apply {
+            background = shape(ON_FILL, 8)
+            clipToOutline = true
+        }
         connection.addView(qr, LinearLayout.LayoutParams(dp(112), dp(112)))
         panel.addView(connection, block(12))
         content.addView(panel)
@@ -233,23 +263,29 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun render(next: StreamService.State) {
+        if (next.running != state.running) {
+            startStop.text = if (next.running) "Stop streaming" else "Start camera"
+            startStop.background = actionBackground(if (next.running) DANGER else PRIMARY)
+        }
         state = next
         if (next.running || next.error != null) startPending = false
-        badge.text = next.status
-        badge.setTextColor(if (next.connected) ACCENT else MUTED)
-        startStop.text = if (next.running) "Stop streaming" else "Start streaming"
-        startStop.isEnabled = !startPending
-        flip.text = if (next.frontFacing) "Use back camera" else "Use front camera"
-        flip.isEnabled = next.running && !next.changing && next.canFlip
-        blackoutButton.isEnabled = next.running && !next.changing
-        previewHint.text = when {
-            !next.running -> "Camera off"
+        startStop.setAvailable(!startPending)
+        flip.setAvailable(next.running && !next.changing && next.canFlip)
+        blackoutButton.setAvailable(next.running && !next.changing)
+        previewTitle.text = when {
+            !next.running -> "Camera ready"
             next.changing -> "Opening camera…"
             else -> "Preview unavailable"
         }
-        previewHint.visibility = if (next.previewSize == null) View.VISIBLE else View.INVISIBLE
-        lensLabel.text = next.lensLabel
-        lensLabel.visibility = if (next.lensLabel != null && !next.changing) View.VISIBLE else View.GONE
+        previewHint.visibility = if (next.running) View.GONE else View.VISIBLE
+        previewEmpty.visibility = if (next.previewSize == null) View.VISIBLE else View.GONE
+        lensLabel.text = when (val lens = next.lensLabel) {
+            "Back Wide" -> "Back wide"
+            null -> "Lens"
+            else -> lens
+        }
+        formatLabel.text = next.format?.let { "${it.width}×${it.height} · ${it.fps} fps" }
+            ?: if (next.running) "Format pending" else "Format appears when running"
         showMessage(next.error)
         showBlackout(next.blackout)
         orientPreview()
@@ -258,6 +294,13 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun showMessage(text: String?) {
         message.text = text.orEmpty()
         message.visibility = if (text == null) View.GONE else View.VISIBLE
+        statusText.text = if (text == null) state.status else "Error"
+        statusDot.setColor(when {
+            text != null -> DANGER
+            state.connected -> ACCENT
+            state.running -> PRIMARY
+            else -> MUTED
+        })
     }
 
     private fun showAddress() {
@@ -272,7 +315,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         blackedOut = enabled
         if (enabled) previousBrightness = window.attributes.screenBrightness
         window.attributes = window.attributes.apply { screenBrightness = if (enabled) 0.01f else previousBrightness }
-        blackoutOverlay.visibility = if (enabled) View.VISIBLE else View.GONE
+        blackoutOverlay.show(enabled)
         content.importantForAccessibility =
             if (enabled) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         if (enabled) {
@@ -340,12 +383,12 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun startStreaming() {
         try {
             startPending = true
-            startStop.isEnabled = false
+            startStop.setAvailable(false)
             showMessage(null)
             startForegroundService(Intent(this, StreamService::class.java).setAction(StreamService.ACTION_START))
         } catch (error: RuntimeException) {
             startPending = false
-            startStop.isEnabled = true
+            startStop.setAvailable(true)
             showMessage(error.message ?: "Could not start streaming.")
         }
     }
@@ -401,31 +444,52 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         })
     }
 
-    private fun label(value: String, size: Int, color: Int) = TextView(this).apply {
+    private fun label(value: String, size: Float, color: Int) = TextView(this).apply {
         text = value
-        textSize = size.toFloat()
+        textSize = size
         setTextColor(color)
+        if (size == LABEL_SIZE) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
     private fun action(text: String, primary: Boolean = false, click: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
-        textSize = 15f
+        textSize = BODY_SIZE
+        letterSpacing = 0f
+        typeface = if (primary) semibold() else Typeface.create("sans-serif-medium", Typeface.NORMAL)
         minHeight = dp(48)
         minimumHeight = dp(48)
         minWidth = 0
         minimumWidth = 0
-        setPadding(dp(8), dp(8), dp(8), dp(8))
+        val horizontalPadding = dp(if (primary) 16 else 14)
+        setPadding(horizontalPadding, dp(8), horizontalPadding, dp(8))
         stateListAnimator = null
-        val enabled = intArrayOf(android.R.attr.state_enabled)
-        val disabled = intArrayOf(-android.R.attr.state_enabled)
-        background = RippleDrawable(
-            ColorStateList.valueOf(if (primary) 0x38101213 else 0x38ffffff),
-            shape(if (primary) ACCENT else PANEL, 8), null,
-        )
-        setTextColor(ColorStateList(arrayOf(disabled, enabled),
-            intArrayOf(if (primary) BACKGROUND else MUTED, if (primary) BACKGROUND else INK)))
+        background = actionBackground(if (primary) PRIMARY else STUDIO_RAISED)
+        setTextColor(if (primary) ON_FILL else INK)
         setOnClickListener { click() }
+    }
+
+    private fun actionBackground(fill: Int): RippleDrawable {
+        val base = shape(fill, 10, if (fill == STUDIO_RAISED) STUDIO_BORDER else null)
+        if (fill == PRIMARY) {
+            base.setStroke(dp(1), ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_enabled, android.R.attr.state_hovered), intArrayOf()),
+                intArrayOf(PRIMARY_HOVER, Color.TRANSPARENT),
+            ))
+        }
+        val rippleColor = if (fill == STUDIO_RAISED) 0x26FFFFFF else 0x26000000
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), base, null)
+    }
+
+    private fun Button.setAvailable(available: Boolean) {
+        isEnabled = available
+        alpha = if (available) 1f else 0.48f
+    }
+
+    private fun semibold(): Typeface = if (Build.VERSION.SDK_INT >= 28) {
+        Typeface.create(Typeface.DEFAULT, 600, false)
+    } else {
+        Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
     private fun row() = LinearLayout(this).apply {
@@ -433,9 +497,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    private fun shape(color: Int, radius: Int) = GradientDrawable().apply {
+    private fun shape(color: Int, radius: Int, border: Int? = null) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
+        if (border != null) setStroke(dp(1), border)
     }
 
     private fun block(top: Int, height: Int = -2) = LinearLayout.LayoutParams(
@@ -444,7 +509,20 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 
-    private class BlackoutView(context: Context, exit: () -> Unit) : View(context) {
+    private class BlackoutView(context: Context, exit: () -> Unit) : FrameLayout(context) {
+        private val hint = TextView(context).apply {
+            setText(R.string.blackout_wake)
+            textSize = 13f
+            setTextColor(0xFF3A3A3A.toInt())
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val fadeHint = Runnable {
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                hint.animate().alpha(0f).setDuration(200).start()
+            } else {
+                hint.alpha = 0f
+            }
+        }
         private var doubleTapped = false
         private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(event: MotionEvent) = true
@@ -458,8 +536,28 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             setBackgroundColor(Color.BLACK)
             visibility = GONE
             isFocusable = true
-            contentDescription = "Blackout mode. Double-tap to exit."
+            contentDescription = "Blackout mode. Double-tap to wake."
             setOnClickListener { exit() }
+            addView(hint, LayoutParams(-2, -2, Gravity.CENTER))
+        }
+
+        fun show(enabled: Boolean) {
+            cancelHintFade()
+            visibility = if (enabled) VISIBLE else GONE
+            if (enabled) {
+                hint.alpha = 1f
+                postDelayed(fadeHint, 3000)
+            }
+        }
+
+        private fun cancelHintFade() {
+            removeCallbacks(fadeHint)
+            hint.animate().cancel()
+        }
+
+        override fun onDetachedFromWindow() {
+            cancelHintFade()
+            super.onDetachedFromWindow()
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -492,7 +590,6 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             val modules = matrix ?: return
             val step = minOf(width, height) / (LanQr.SIZE + 8)
             if (step == 0) return
-            canvas.drawColor(Color.WHITE)
             val left = (width - LanQr.SIZE * step) / 2
             val top = (height - LanQr.SIZE * step) / 2
             for (y in modules.indices) for (x in modules[y].indices) {
@@ -507,11 +604,18 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private companion object {
         const val CAMERA_PERMISSION = 1
         const val NOTIFICATION_PERMISSION = 2
-        val BACKGROUND = 0xff101213.toInt()
-        val PANEL = 0xff252c2f.toInt()
-        val INK = 0xfff4f7f8.toInt()
-        val MUTED = 0xffa8b6bc.toInt()
-        val ACCENT = 0xfface6ee.toInt()
-        val ERROR = 0xffffb7a9.toInt()
+        const val BODY_SIZE = 14f
+        const val LABEL_SIZE = 12.5f
+        const val STUDIO_BG = 0xFF0C0C0C.toInt()
+        const val STUDIO_SURFACE = 0xFF171717.toInt()
+        const val STUDIO_RAISED = 0xFF232323.toInt()
+        const val STUDIO_BORDER = 0xFF303030.toInt()
+        const val INK = 0xFFF0F0F0.toInt()
+        const val MUTED = 0xFFA1A1A1.toInt()
+        const val ON_FILL = 0xFFFFFFFF.toInt()
+        const val PRIMARY = 0xFFC94A00.toInt()
+        const val PRIMARY_HOVER = 0xFFDA5A1D.toInt()
+        const val ACCENT = 0xFF3DAA6D.toInt()
+        const val DANGER = 0xFFC92F33.toInt()
     }
 }
