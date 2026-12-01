@@ -12,7 +12,7 @@
 ### Goals
 1. **Lightweight footprint:** Native Rust desktop receiver (~15–25 MB RAM idle, no Electron, no Visual Studio Build Tools) and minimal native Kotlin Android APK (`< 3 MB`, zero heavy third-party camera SDKs).
 2. **True HD, zero watermark:** Crisp 1080p @ 30fps or 60fps (plus 720p presets) via hardware H.264 encoding on Android and D3D11VA hardware decoding on Windows.
-3. **System-wide Windows 10 virtual webcam:** Exposes a standard DirectShow webcam visible in OBS, Artcraft, Zoom, Discord, Chrome/Edge, and other desktop apps.
+3. **System-wide Windows 10 virtual webcam:** Exposes a standard DirectShow webcam visible in OBS, Zoom, Discord, Chrome/Edge, and other desktop apps.
 4. **Dual transport (USB + Wi-Fi):** Seamless switching between USB cable (`adb forward`, zero Wi-Fi lag + phone charging) and Wi-Fi LAN (mDNS auto-discovery + manual IP / QR fallback) over one unified protocol.
 5. **Full camera control & thermal safety:** Switch front, back, ultrawide, or telephoto lenses remotely from the laptop; control focus lock, exposure lock, EV bias, zoom, torch/flash, mirror/flip/rotate; and support an AMOLED Blackout Mode on the phone to prevent overheating during long recordings.
 6. **Recording-safe resilience:** Automatic reconnect on cable unplug or Wi-Fi hiccups without dropping the virtual webcam handle in recording software.
@@ -178,7 +178,7 @@ All control messages are UTF-8 JSON objects with an `"op"` field.
 #### `vcam` Module (`trait VirtualCameraSink`)
 - Interface: `send_frame(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<()>`.
 - **`UnityCaptureSink`:** Opens/creates UnityCapture's Windows Named Shared Memory (`UnityCapture_Mutx0` / `UnityCapture_Data0`) via `windows-sys` and writes RGBA pixels in UnityCapture's expected header + bottom-up/top-down format (with configurable horizontal mirror, vertical flip, and 90°/180°/270° rotation applied in one fast pass).
-- **Standby Card Generator:** When no phone is connected or while reconnecting, a lightweight 30fps timer pushes a clean dark slate frame (`FeatherCam — Waiting for Phone` or `Reconnecting...`) to `UnityCaptureSink` so OBS, Artcraft, Zoom, and Chrome never lose the video device.
+- **Standby Card Generator:** When no phone is connected or while reconnecting, a lightweight 30fps timer pushes a clean dark slate frame (`FeatherCam — Waiting for Phone` or `Reconnecting...`) to `UnityCaptureSink` so OBS, Zoom, and Chrome never lose the video device.
 
 #### `ui` Module (`egui` / `eframe` + `tray-icon`)
 - Single lightweight native window (~420×640 default, resizable):
@@ -235,5 +235,5 @@ All tooling stays lightweight via Scoop (no Visual Studio IDE, no Android Studio
    - `./gradlew assembleDebug` succeeds cleanly with zero warnings/errors.
    - On physical Android device: verify camera permissions, foreground service persistence, front/back/ultrawide switching, AF/AE lock, zoom, torch, and Blackout Mode.
 4. **End-to-End Windows 10 Acceptance Check:**
-   - Verify **Unity Video Capture** (FeatherCam feed) works cleanly in Chrome (`webcamtests.com`) and recording software (Artcraft / OBS) at 1080p30 & 1080p60 over both USB and Wi-Fi.
+   - Verify **Unity Video Capture** (FeatherCam feed) works cleanly in Chrome (`webcamtests.com`) and recording software (OBS, etc.) at 1080p30 & 1080p60 over both USB and Wi-Fi.
    - Verify zero watermark, idle desktop RAM ~15–35 MB, glass-to-webcam latency visually snappy (<80ms on USB), and clean auto-reconnect after unplugging/replugging the USB cable mid-stream.
