@@ -178,8 +178,14 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
         val finder = object : FrameLayout(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val height = MeasureSpec.getSize(widthMeasureSpec) * 9 / 16
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+                val measuredWidth = MeasureSpec.getSize(widthMeasureSpec)
+                val isPortrait = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+                val desiredHeight = if (isPortrait) {
+                    minOf(measuredWidth * 4 / 3, (resources.displayMetrics.heightPixels * 0.44f).toInt())
+                } else {
+                    measuredWidth * 9 / 16
+                }
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(desiredHeight, MeasureSpec.EXACTLY))
             }
         }.apply {
             background = shape(STUDIO_BG, 10)
@@ -434,10 +440,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         val sideways = rotation % 180 != 0
         val rotatedWidth = if (sideways) size.height else size.width
         val rotatedHeight = if (sideways) size.width else size.height
-        val fit = minOf(width / rotatedWidth, height / rotatedHeight)
+        val fill = maxOf(width / rotatedWidth, height / rotatedHeight)
         preview.setTransform(Matrix().apply {
             setTranslate(-width / 2, -height / 2)
-            postScale(size.width * fit / width, size.height * fit / height)
+            postScale(size.width * fill / width, size.height * fill / height)
             postRotate(rotation.toFloat())
             if (state.frontFacing) postScale(-1f, 1f)
             postTranslate(width / 2, height / 2)
