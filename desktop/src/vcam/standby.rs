@@ -1,8 +1,8 @@
 use super::{Result, frame_len};
 
-const BACKGROUND: [u8; 4] = [21, 29, 39, 255];
-const TITLE: [u8; 4] = [241, 245, 249, 255];
-const SUBTITLE: [u8; 4] = [173, 188, 204, 255];
+const BACKGROUND: [u8; 4] = [0x17, 0x17, 0x17, 255];
+const TITLE: [u8; 4] = [0xf0, 0xf0, 0xf0, 255];
+const SUBTITLE: [u8; 4] = [0xa1, 0xa1, 0xa1, 255];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StandbyState {
@@ -19,8 +19,8 @@ pub fn standby_frame(width: u32, height: u32, state: StandbyState) -> Result<Vec
     let width = width as isize;
     let height = height as isize;
     let status = match state {
-        StandbyState::WaitingForPhone => "WAITING FOR PHONE",
-        StandbyState::Reconnecting => "RECONNECTING...",
+        StandbyState::WaitingForPhone => "Waiting for phone",
+        StandbyState::Reconnecting => "Reconnecting...",
     };
     let scale = (width / 128).min(height / 42).max(1);
     let top = (height - 24 * scale) / 2;
@@ -29,7 +29,7 @@ pub fn standby_frame(width: u32, height: u32, state: StandbyState) -> Result<Vec
         width,
         height,
     };
-    card.line("FEATHERCAM", top, scale * 2, TITLE);
+    card.line("FeatherCam", top, scale * 2, TITLE);
     card.line(status, top + 17 * scale, scale, SUBTITLE);
     Ok(frame)
 }
@@ -67,20 +67,23 @@ impl Card<'_> {
 // Five bitmap columns per row, from the highest bit to the lowest bit.
 fn glyph(letter: u8) -> [u8; 7] {
     match letter {
-        b'A' => [14, 17, 17, 31, 17, 17, 17],
         b'C' => [14, 17, 16, 16, 16, 17, 14],
-        b'E' => [31, 16, 16, 30, 16, 16, 31],
         b'F' => [31, 16, 16, 30, 16, 16, 16],
-        b'G' => [14, 17, 16, 23, 17, 17, 14],
-        b'H' => [17, 17, 17, 31, 17, 17, 17],
-        b'I' => [14, 4, 4, 4, 4, 4, 14],
-        b'M' => [17, 27, 21, 21, 17, 17, 17],
-        b'N' => [17, 25, 21, 19, 17, 17, 17],
-        b'O' => [14, 17, 17, 17, 17, 17, 14],
-        b'P' => [30, 17, 17, 30, 16, 16, 16],
         b'R' => [30, 17, 17, 30, 20, 18, 17],
-        b'T' => [31, 4, 4, 4, 4, 4, 4],
         b'W' => [17, 17, 17, 21, 21, 27, 17],
+        b'a' => [0, 0, 14, 1, 15, 17, 15],
+        b'c' => [0, 0, 14, 17, 16, 17, 14],
+        b'e' => [0, 0, 14, 17, 31, 16, 14],
+        b'f' => [6, 8, 8, 28, 8, 8, 8],
+        b'g' => [0, 0, 15, 17, 15, 1, 14],
+        b'h' => [16, 16, 30, 17, 17, 17, 17],
+        b'i' => [4, 0, 12, 4, 4, 4, 14],
+        b'm' => [0, 0, 26, 21, 21, 21, 21],
+        b'n' => [0, 0, 30, 17, 17, 17, 17],
+        b'o' => [0, 0, 14, 17, 17, 17, 14],
+        b'p' => [0, 0, 30, 17, 30, 16, 16],
+        b'r' => [0, 0, 22, 25, 16, 16, 16],
+        b't' => [0, 8, 28, 8, 8, 9, 6],
         b'.' => [0, 0, 0, 0, 0, 0, 4],
         _ => [0; 7],
     }

@@ -1,6 +1,7 @@
 mod ffmpeg;
 
 pub use ffmpeg::FfmpegDecoder;
+pub(crate) use ffmpeg::ffmpeg_command;
 
 use std::{io, time::Duration};
 use thiserror::Error;

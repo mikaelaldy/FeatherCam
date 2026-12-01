@@ -1,5 +1,6 @@
 pub mod decoder;
 pub mod protocol;
+pub mod transport;
 pub mod vcam;
 
 fn rgba_len(width: u32, height: u32) -> Option<usize> {
