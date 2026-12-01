@@ -1,0 +1,26 @@
+[package]
+name = "feathercam-desktop"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "feathercam_desktop"
+
+[[bin]]
+name = "feathercam"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
