@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">FeatherCam</string>
+    <style name="Theme.FeatherCam" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#ACE6EE</item>
+        <item name="android:windowBackground">#101213</item>
+        <item name="android:statusBarColor">#101213</item>
+        <item name="android:navigationBarColor">#101213</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
