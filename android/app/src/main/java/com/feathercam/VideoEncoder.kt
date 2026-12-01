@@ -25,48 +25,108 @@ internal class VideoEncoder(
 
     fun start(format: StreamFormat): Surface {
         val mime = MediaFormat.MIMETYPE_VIDEO_AVC
-        val settings = MediaFormat.createVideoFormat(mime, format.width, format.height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-            setInteger(MediaFormat.KEY_BIT_RATE, format.bitrateKbps * 1_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, format.fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setInteger(MediaFormat.KEY_LATENCY, 1)
-        }
-        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
-            if (!info.isEncoder || !info.isHardware() || mime !in info.supportedTypes) return@filter false
-            val capabilities = info.getCapabilitiesForType(mime)
-            capabilities.isFormatSupported(settings) &&
-                capabilities.encoderCapabilities.isBitrateModeSupported(
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
-                )
-        }
+        val allEncoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+            if (!info.isEncoder || mime !in info.supportedTypes) return@filter false
+            val capabilities = runCatching { info.getCapabilitiesForType(mime) }.getOrNull() ?: return@filter false
+            val hasSurface = capabilities.colorFormats.contains(
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+            )
+            if (!hasSurface) return@filter false
+            val videoCaps = capabilities.videoCapabilities ?: return@filter true
+            videoCaps.areSizeAndRateSupported(format.width, format.height, format.fps.toDouble()) ||
+                videoCaps.isSizeSupported(format.width, format.height)
+        }.sortedByDescending { it.isHardware() }
+
         var failure: Exception? = null
-        for (candidate in candidates) {
-            try {
-                if (Build.VERSION.SDK_INT >= 30) {
-                    settings.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                    try {
-                        return open(candidate.name, settings)
-                    } catch (_: Exception) {
-                        // Android defines this hint for decoders and some encoders reject it.
-                        settings.removeKey(MediaFormat.KEY_LOW_LATENCY)
-                    }
+        for (candidate in allEncoders) {
+            val capabilities = runCatching { candidate.getCapabilitiesForType(mime) }.getOrNull() ?: continue
+            for (settings in candidateFormats(mime, format, capabilities)) {
+                try {
+                    return open(candidate.name, settings)
+                } catch (error: Exception) {
+                    failure = error
                 }
-                return open(candidate.name, settings)
-            } catch (error: Exception) {
-                failure = error
             }
         }
+
+        // Last-resort fallback using Android's default AVC encoder with minimal required keys.
+        try {
+            return openDefault(mime, baseFormat(mime, format))
+        } catch (error: Exception) {
+            failure = error
+        }
+
         throw IllegalStateException(
-            "No hardware H.264 encoder supports ${format.width}×${format.height} at ${format.fps} fps",
+            "No H.264 encoder supports ${format.width}×${format.height} at ${format.fps} fps" +
+                (failure?.message?.let { ": $it" } ?: ""),
             failure,
         )
     }
 
-    private fun open(name: String, settings: MediaFormat): Surface {
-        val instance = MediaCodec.createByCodecName(name)
+    private fun baseFormat(mime: String, format: StreamFormat): MediaFormat =
+        MediaFormat.createVideoFormat(mime, format.width, format.height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, format.bitrateKbps * 1_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, format.fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+
+    private fun candidateFormats(
+        mime: String,
+        format: StreamFormat,
+        capabilities: MediaCodecInfo.CodecCapabilities,
+    ): List<MediaFormat> {
+        val supportsCbr = capabilities.encoderCapabilities?.isBitrateModeSupported(
+            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+        ) == true
+        val baselineLevel = capabilities.profileLevels
+            .filter {
+                it.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline ||
+                    (Build.VERSION.SDK_INT >= 27 &&
+                        it.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline)
+            }
+            .maxByOrNull { it.level }
+
+        fun build(
+            withLowLatency: Boolean,
+            withProfile: Boolean,
+            withCbr: Boolean,
+            withZeroBFrames: Boolean,
+        ): MediaFormat = baseFormat(mime, format).apply {
+            if (withCbr && supportsCbr) {
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            }
+            if (withProfile && baselineLevel != null) {
+                setInteger(MediaFormat.KEY_PROFILE, baselineLevel.profile)
+                setInteger(MediaFormat.KEY_LEVEL, baselineLevel.level)
+            }
+            if (withZeroBFrames && Build.VERSION.SDK_INT >= 29) {
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            }
+            if (withLowLatency) {
+                setInteger(MediaFormat.KEY_LATENCY, 1)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
+            }
+        }
+
+        return listOf(
+            build(withLowLatency = true, withProfile = true, withCbr = true, withZeroBFrames = true),
+            build(withLowLatency = false, withProfile = true, withCbr = true, withZeroBFrames = true),
+            build(withLowLatency = false, withProfile = false, withCbr = true, withZeroBFrames = true),
+            build(withLowLatency = false, withProfile = false, withCbr = false, withZeroBFrames = true),
+            build(withLowLatency = false, withProfile = false, withCbr = false, withZeroBFrames = false),
+        )
+    }
+
+    private fun open(name: String, settings: MediaFormat): Surface =
+        configureAndStart(MediaCodec.createByCodecName(name), settings)
+
+    private fun openDefault(mime: String, settings: MediaFormat): Surface =
+        configureAndStart(MediaCodec.createEncoderByType(mime), settings)
+
+    private fun configureAndStart(instance: MediaCodec, settings: MediaFormat): Surface {
         codec = instance
         try {
             instance.setCallback(callback, handler)
