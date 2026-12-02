@@ -22,7 +22,10 @@ use feathercam_desktop::{
 use settings::SettingsWriter;
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tray::{Action, Tray};
@@ -40,6 +43,7 @@ pub fn window_icon() -> egui::IconData {
 pub struct Studio {
     receiver: Receiver,
     tray: Option<Tray>,
+    show_requested: Arc<AtomicBool>,
     hidden: bool,
     quitting: bool,
     settings: Config,
@@ -58,7 +62,7 @@ pub struct Studio {
 }
 
 impl Studio {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, show_requested: Arc<AtomicBool>) -> Self {
         let path = Config::path();
         let settings = path.as_deref().map(Config::load).unwrap_or_default();
         widgets::install(ctx);
@@ -85,6 +89,7 @@ impl Studio {
         Self {
             receiver,
             tray,
+            show_requested,
             hidden,
             quitting: false,
             usb: settings.last_usb_serial.clone(),
@@ -107,42 +112,44 @@ impl Studio {
         }
     }
 
-    fn tray_update(&mut self, ctx: &egui::Context, snapshot: &Snapshot) -> bool {
-        let Some(tray) = &self.tray else {
-            return true;
-        };
-        let next_lens = snapshot.capabilities.as_ref().and_then(alternate_lens);
-        tray.set_controls(next_lens.is_some(), snapshot.capabilities.is_some());
-        let mut shown = false;
-        while let Some(action) = tray.action() {
-            match action {
-                Action::Show => {
-                    shown = true;
-                    self.hidden = false;
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                }
-                Action::SwitchLens => {
-                    if let Some(camera) = next_lens {
-                        self.settings.preferred_camera_id = Some(camera.id.clone());
-                        self.receiver.send_control(ClientControl::SetCamera {
-                            camera_id: camera.id.clone(),
-                        });
+    fn update_window(&mut self, ctx: &egui::Context, snapshot: &Snapshot) -> bool {
+        let mut shown = self.show_requested.swap(false, Ordering::Relaxed);
+        if let Some(tray) = &self.tray {
+            let next_lens = snapshot.capabilities.as_ref().and_then(alternate_lens);
+            tray.set_controls(next_lens.is_some(), snapshot.capabilities.is_some());
+            while let Some(action) = tray.action() {
+                match action {
+                    Action::Show => shown = true,
+                    Action::SwitchLens => {
+                        if let Some(camera) = next_lens {
+                            self.settings.preferred_camera_id = Some(camera.id.clone());
+                            self.receiver.send_control(ClientControl::SetCamera {
+                                camera_id: camera.id.clone(),
+                            });
+                        }
                     }
-                }
-                Action::Blackout if snapshot.capabilities.is_some() => {
-                    self.controls.toggle_blackout(&self.receiver)
-                }
-                Action::Blackout => {}
-                Action::Quit => {
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    Action::Blackout if snapshot.capabilities.is_some() => {
+                        self.controls.toggle_blackout(&self.receiver)
+                    }
+                    Action::Blackout => {}
+                    Action::Quit => {
+                        self.quitting = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
                 }
             }
         }
         if self.quitting {
             return false;
+        }
+        if shown {
+            self.hidden = false;
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        if self.tray.is_none() {
+            return true;
         }
         let (close, minimized) = ctx.input(|input| {
             (
@@ -691,7 +698,7 @@ impl eframe::App for Studio {
         self.restore_phone_settings(&snapshot);
         self.controls
             .synchronize_phone(snapshot.capabilities.as_ref());
-        let visible = self.tray_update(ctx, &snapshot);
+        let visible = self.update_window(ctx, &snapshot);
         if !self.quitting {
             self.update_targets(&snapshot);
         }
@@ -780,6 +787,7 @@ mod tests {
         let mut app = Studio {
             receiver: Receiver::start(None, true),
             tray: None,
+            show_requested: Arc::default(),
             hidden: false,
             quitting: false,
             settings: Config {
