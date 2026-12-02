@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a crash, encoder failure, connection issue, or UI defect in FeatherCam.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected instead.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Windows desktop app
+        - Android app
+        - Virtual webcam driver (UnityCapture)
+        - USB / Wi-Fi connection
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: e.g. Windows 10 21H2 / Windows 11 24H2
+
+  - type: input
+    id: android
+    attributes:
+      label: Android phone & OS version
+      placeholder: e.g. POCO F5 / Pixel 8, Android 14 (HyperOS / Stock)
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open FeatherCam on phone and tap Start camera
+        2. Connect over USB / Wi-Fi
+        3. ...
+    validations:
+      required: true

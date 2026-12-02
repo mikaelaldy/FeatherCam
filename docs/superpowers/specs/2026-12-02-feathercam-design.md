@@ -1,7 +1,7 @@
 # FeatherCam — Design Specification
 
 **Date:** 2026-12-02  
-**Project Root:** `D:\side projects\FeatherCam`  
+**Project Root:** `FeatherCam/`  
 **Target Environment:** Windows 10 (64-bit, e.g. Windows 10 IoT Enterprise LTSC Build 19044) + Android 8.0+ (API 26+)  
 **Scope:** Lightweight, HD, watermark-free Android-to-Windows virtual webcam (video-only for v1; microphone stays on laptop) supporting both USB cable and Wi-Fi connections.
 
@@ -54,7 +54,7 @@
 ### 2.2 Repository Layout
 
 ```text
-D:\side projects\FeatherCam\
+FeatherCam/
 ├── desktop/                     # Rust desktop application workspace
 │   ├── Cargo.toml
 │   ├── .cargo/config.toml       # Points x86_64-pc-windows-gnu linker to Scoop MinGW

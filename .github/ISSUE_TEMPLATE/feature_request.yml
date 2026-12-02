@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an improvement or new capability for FeatherCam.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the recording or streaming workflow you want to improve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should it work while keeping FeatherCam lightweight?
+    validations:
+      required: true
