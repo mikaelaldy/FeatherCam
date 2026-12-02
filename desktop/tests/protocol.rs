@@ -169,7 +169,10 @@ fn server_controls_match_the_wire_schema() {
                 facing: "back".into(),
                 label: "Back Wide".into(),
                 max_zoom: 8.0,
-                has_torch: true
+                has_torch: true,
+                has_focus_lock: None,
+                has_exposure_lock: None,
+                exposure_range: None,
             }],
             active_camera_id: "0".into(),
             width: 1280,
@@ -177,9 +180,17 @@ fn server_controls_match_the_wire_schema() {
             fps: 60,
             bitrate_kbps: 5000,
             battery_pct: 84,
+            output_rotation: None,
         }
     );
     assert_eq!(serde_json::to_value(capabilities).unwrap(), wire);
+
+    let mut extended = wire;
+    extended["output_rotation"] = json!(90);
+    extended["cameras"][0]["has_focus_lock"] = json!(false);
+    extended["cameras"][0]["exposure_range"] = json!([-3, 3]);
+    let capabilities: ServerControl = serde_json::from_value(extended.clone()).unwrap();
+    assert_eq!(serde_json::to_value(capabilities).unwrap(), extended);
 
     let wire = r#"{"op":"status","ok":false,"message":"Torch unavailable"}"#;
     let status = ServerControl::from_json(wire.as_bytes()).unwrap();

@@ -55,6 +55,8 @@ fn media_foundation_decodes_annex_b_and_renegotiates_nv12_on_sps_change() {
     decoder.reconfigure(96, 64).unwrap();
     assert!(decoder.try_recv_frame().unwrap().is_none());
     assert_live_decode(&mut decoder, (96, 64), 500);
+    decoder.reconfigure(48, 64).unwrap();
+    assert_live_decode(&mut decoder, (48, 64), 800);
 }
 
 #[test]
@@ -294,6 +296,16 @@ fn loopback_decodes_reconfigures_and_reconnects_without_losing_unity_capture() {
                 .preview
                 .filter(|frame| (frame.width, frame.height) == rotated)
         });
+        wait_for("portrait padded into the landscape webcam canvas", || {
+            let (size, rgba) = mock.receive();
+            (size == CHANGED
+                && rgba[..4] == [0, 0, 0, 255]
+                && rgba
+                    .chunks_exact(4)
+                    .any(|pixel| pixel[0].abs_diff(pixel[2]) > 20))
+            .then_some(())
+        });
+        receiver.set_portrait_passthrough(true);
         assert_frame_reaches_webcam(&receiver, &mock, rotated);
         let snapshot = wait_for("frame-rate and webcam telemetry", || {
             mock.receive();
@@ -420,6 +432,7 @@ fn capabilities(stream: &mut TcpStream, (width, height): (u32, u32)) -> std::io:
             fps: 30,
             bitrate_kbps: 4000,
             battery_pct: 84,
+            output_rotation: None,
         },
     )
 }

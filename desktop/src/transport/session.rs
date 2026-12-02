@@ -240,6 +240,7 @@ fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
                     fps,
                     bitrate_kbps,
                     battery_pct,
+                    output_rotation,
                 }) => {
                     let changed = shared.snapshot.capabilities.as_ref().is_some_and(|old| {
                         (
@@ -261,6 +262,7 @@ fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
                         height,
                         fps,
                         bitrate_kbps,
+                        output_rotation,
                     });
                     shared.snapshot.telemetry.battery_pct =
                         (battery_pct <= 100).then_some(battery_pct);

@@ -1,5 +1,5 @@
 use super::widgets::*;
-use eframe::egui::{Grid, Ui, vec2};
+use eframe::egui::{CollapsingHeader, Grid, Ui, vec2};
 use feathercam_desktop::{
     config::{Config, Preset},
     protocol::{CameraCapability, ClientControl},
@@ -116,7 +116,9 @@ impl Controls {
                             settings.preset = preset;
                             settings.bitrate_kbps = preset.default_bitrate();
                             if info.is_some() {
-                                receiver.send_control(settings.format_command());
+                                receiver.send_control(settings.format_command(
+                                    info.is_some_and(|phone| phone.width < phone.height),
+                                ));
                             }
                         }
                     }
@@ -128,15 +130,20 @@ impl Controls {
             });
             settings.bitrate_kbps = (bitrate * 1000.0).round() as u32;
             if committed && info.is_some() {
-                receiver.send_control(settings.format_command());
+                receiver.send_control(
+                    settings.format_command(info.is_some_and(|phone| phone.width < phone.height)),
+                );
             }
 
             divider(ui);
-            Self::orientation_and_framing(ui, receiver, settings);
+            Self::orientation_and_framing(ui, receiver, settings, info);
 
             divider(ui);
-            heading(ui, "Optics & phone");
-            ui.add_enabled_ui(info.is_some(), |ui| self.optics(ui, receiver, active));
+            CollapsingHeader::new("Optics & phone")
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(info.is_some(), |ui| self.optics(ui, receiver, active));
+                });
             divider(ui);
             ui.horizontal(|ui| {
                 toggle(ui, "Auto-connect", &mut settings.auto_connect);
@@ -146,24 +153,48 @@ impl Controls {
         });
     }
 
-    fn orientation_and_framing(ui: &mut Ui, receiver: &Receiver, settings: &mut Config) {
+    fn orientation_and_framing(
+        ui: &mut Ui,
+        receiver: &Receiver,
+        settings: &mut Config,
+        info: Option<&PhoneCapabilities>,
+    ) {
         heading(ui, "Orientation & framing");
         let previous = settings.transform();
         let mut transform = previous;
+        let shown_rotation = if settings.auto_orientation {
+            info.and_then(PhoneCapabilities::suggested_rotation)
+                .unwrap_or(previous.rotation)
+        } else {
+            previous.rotation
+        };
+        let source_portrait = info.is_some_and(|phone| phone.width < phone.height);
         Grid::new("orientation-and-framing")
             .num_columns(2)
             .spacing(vec2(8.0, 4.0))
             .show(ui, |ui| {
                 ui.label(label("Orientation"));
                 track(ui, |ui| {
+                    if button(ui, "Auto", ButtonStyle::Segment(settings.auto_orientation))
+                        .on_hover_text("Use the phone orientation saved when its camera started")
+                        .clicked()
+                    {
+                        settings.auto_orientation = true;
+                    }
                     for (orientation, name) in [
                         (Orientation::Landscape, "Landscape"),
                         (Orientation::Portrait, "Portrait"),
                     ] {
-                        let selected =
-                            Orientation::from_rotation(transform.rotation) == orientation;
+                        let relative = if source_portrait {
+                            orientation.opposite()
+                        } else {
+                            orientation
+                        };
+                        let selected = !settings.auto_orientation
+                            && Orientation::from_rotation(transform.rotation) == relative;
                         if button(ui, name, ButtonStyle::Segment(selected)).clicked() {
-                            transform.rotation = orientation.apply(transform.rotation);
+                            settings.auto_orientation = false;
+                            transform.rotation = relative.apply(shown_rotation);
                         }
                     }
                 });
@@ -171,7 +202,11 @@ impl Controls {
 
                 ui.label(label("Adjust"));
                 track(ui, |ui| {
-                    let angle = rotation_degrees(transform.rotation);
+                    let angle = rotation_degrees(if settings.auto_orientation {
+                        shown_rotation
+                    } else {
+                        transform.rotation
+                    });
                     if button(
                         ui,
                         &format!("Rotate · {angle}°"),
@@ -180,7 +215,12 @@ impl Controls {
                     .on_hover_text("Rotate 90° clockwise")
                     .clicked()
                     {
-                        transform.rotation = next_rotation(transform.rotation);
+                        transform.rotation = next_rotation(if settings.auto_orientation {
+                            shown_rotation
+                        } else {
+                            transform.rotation
+                        });
+                        settings.auto_orientation = false;
                     }
                     if button(ui, "Mirror H", ButtonStyle::Segment(transform.mirror_h)).clicked() {
                         transform.mirror_h = !transform.mirror_h;
@@ -189,12 +229,15 @@ impl Controls {
                         transform.flip_v = !transform.flip_v;
                     }
                     if button(ui, "Reset", ButtonStyle::SegmentAction).clicked() {
+                        settings.auto_orientation = false;
                         transform = FrameTransform::default();
                     }
                 });
                 ui.end_row();
             });
 
+        toggle(ui, "Request native portrait webcam", &mut settings.portrait_passthrough)
+            .on_hover_text("Set the receiving app to the same portrait dimensions. Leave off to fit portrait inside a landscape webcam frame.");
         if transform != previous {
             settings.rotation_deg = rotation_degrees(transform.rotation);
             settings.mirror_h = transform.mirror_h;
@@ -208,16 +251,35 @@ impl Controls {
             (None, None, None, None, None);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
-            if button(ui, "Focus lock", ButtonStyle::Pill(self.optics.focus)).clicked() {
-                self.optics.focus = !self.optics.focus;
-                af_lock = Some(self.optics.focus);
-            }
-            if button(ui, "Exposure lock", ButtonStyle::Pill(self.optics.exposure)).clicked() {
-                self.optics.exposure = !self.optics.exposure;
-                ae_lock = Some(self.optics.exposure);
-            }
+            ui.add_enabled_ui(
+                active.is_some_and(|camera| camera.has_focus_lock != Some(false)),
+                |ui| {
+                    if button(ui, "Focus lock", ButtonStyle::Pill(self.optics.focus))
+                        .on_disabled_hover_text("This lens has no focus lock")
+                        .clicked()
+                    {
+                        self.optics.focus = !self.optics.focus;
+                        af_lock = Some(self.optics.focus);
+                    }
+                },
+            );
+            ui.add_enabled_ui(
+                active.is_some_and(|camera| camera.has_exposure_lock != Some(false)),
+                |ui| {
+                    if button(ui, "Exposure lock", ButtonStyle::Pill(self.optics.exposure))
+                        .on_disabled_hover_text("This lens has no exposure lock")
+                        .clicked()
+                    {
+                        self.optics.exposure = !self.optics.exposure;
+                        ae_lock = Some(self.optics.exposure);
+                    }
+                },
+            );
             ui.add_enabled_ui(active.is_some_and(|camera| camera.has_torch), |ui| {
-                if button(ui, "Torch", ButtonStyle::Pill(self.optics.torch)).clicked() {
+                if button(ui, "Torch", ButtonStyle::Pill(self.optics.torch))
+                    .on_disabled_hover_text("This lens has no torch")
+                    .clicked()
+                {
                     self.optics.torch = !self.optics.torch;
                     torch = Some(self.optics.torch);
                 }
@@ -226,16 +288,20 @@ impl Controls {
                 self.toggle_blackout(receiver);
             }
         });
-        if slider(
-            ui,
-            "Exposure",
-            &mut self.optics.ev,
-            -12.0..=12.0,
-            1.0,
-            |value| format!("{value:+.1} EV"),
-        ) {
-            ev_comp = Some(self.optics.ev as i32);
-        }
+        let [low, high] =
+            active.map_or([0, 0], |camera| camera.exposure_range.unwrap_or([-12, 12]));
+        ui.add_enabled_ui(low < high, |ui| {
+            if slider(
+                ui,
+                "Exposure compensation",
+                &mut self.optics.ev,
+                low as f32..=high as f32,
+                1.0,
+                |value| format!("{value:+.0} steps"),
+            ) {
+                ev_comp = Some(self.optics.ev as i32);
+            }
+        });
         let max_zoom = active.map_or(1.0, |camera| camera.max_zoom.max(1.0));
         ui.add_enabled_ui(max_zoom > 1.0, |ui| {
             if slider(
@@ -280,6 +346,13 @@ enum Orientation {
 }
 
 impl Orientation {
+    fn opposite(self) -> Self {
+        match self {
+            Self::Landscape => Self::Portrait,
+            Self::Portrait => Self::Landscape,
+        }
+    }
+
     fn from_rotation(rotation: Rotation) -> Self {
         match rotation {
             Rotation::Deg0 | Rotation::Deg180 => Self::Landscape,

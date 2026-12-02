@@ -79,3 +79,11 @@ fn unity_capture_header_fields_are_little_endian() {
         ]
     );
 }
+
+#[test]
+fn portrait_header_requires_matching_consumer_dimensions() {
+    let header = pack_unity_capture_header(0x0102_0304, 720, 1280);
+    assert_eq!(&header[4..8], &720_i32.to_le_bytes());
+    assert_eq!(&header[8..12], &1280_i32.to_le_bytes());
+    assert_eq!(&header[20..24], &0_i32.to_le_bytes());
+}

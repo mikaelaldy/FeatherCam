@@ -63,16 +63,7 @@ impl UnityCaptureSink {
 }
 
 impl VirtualCameraSink for UnityCaptureSink {
-    fn send_frame(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<SendOutcome> {
-        let pixel_bytes = frame_len(width, height)?;
-        check_buffer(rgba.len(), pixel_bytes)?;
-        if pixel_bytes > MAX_PIXELS_BYTES {
-            return Err(VcamError::FrameTooLarge {
-                max_size: MAX_PIXELS_BYTES,
-                pixel_bytes,
-            });
-        }
-
+    fn prepare_frame(&mut self) -> Result<bool> {
         // Our handles keep named objects alive. Release idle attachments so they can disappear.
         if self
             .receiver
@@ -84,6 +75,20 @@ impl VirtualCameraSink for UnityCaptureSink {
         if self.receiver.is_none() {
             self.receiver = Receiver::open(&self.names)?;
         }
+        Ok(self.receiver.is_some())
+    }
+
+    fn send_frame(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<SendOutcome> {
+        let pixel_bytes = frame_len(width, height)?;
+        check_buffer(rgba.len(), pixel_bytes)?;
+        if pixel_bytes > MAX_PIXELS_BYTES {
+            return Err(VcamError::FrameTooLarge {
+                max_size: MAX_PIXELS_BYTES,
+                pixel_bytes,
+            });
+        }
+
+        self.prepare_frame()?;
         let Some(receiver) = &mut self.receiver else {
             return Ok(SendOutcome::NoConsumer);
         };

@@ -18,7 +18,7 @@ fn main() -> eframe::Result {
         "FeatherCam",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
-                .with_inner_size([460.0, 740.0])
+                .with_inner_size([960.0, 670.0])
                 .with_min_inner_size([400.0, 580.0])
                 .with_icon(ui::window_icon()),
             ..Default::default()

@@ -61,6 +61,7 @@ pub struct Telemetry {
     pub connection_state: ConnectionState,
     pub transport_mode: TransportMode,
     pub actual_fps: f32,
+    pub dropped_frames: u64,
     pub latency_ms: Option<u32>,
     pub bitrate_mbps: f32,
     pub decoder_backend: Option<DecoderBackend>,
@@ -81,6 +82,20 @@ pub struct PhoneCapabilities {
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    pub output_rotation: Option<u16>,
+}
+
+impl PhoneCapabilities {
+    pub fn suggested_rotation(&self) -> Option<crate::vcam::Rotation> {
+        use crate::vcam::Rotation;
+        match self.output_rotation {
+            Some(0) => Some(Rotation::Deg0),
+            Some(90) => Some(Rotation::Deg90),
+            Some(180) => Some(Rotation::Deg180),
+            Some(270) => Some(Rotation::Deg270),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -100,6 +115,8 @@ struct Shared {
     snapshot: Snapshot,
     queue: queue::FrameQueue,
     transform: FrameTransform,
+    portrait_passthrough: bool,
+    auto_orientation: bool,
     bytes_received: u64,
     frame_published_at: Option<Instant>,
     sink_error: Option<String>,
@@ -234,6 +251,14 @@ impl Receiver {
 
     pub fn refresh_usb(&self) {
         let _ = self.usb_refresh.as_ref().unwrap().try_send(());
+    }
+
+    pub fn set_auto_orientation(&self, enabled: bool) {
+        self.shared.lock().unwrap().auto_orientation = enabled;
+    }
+
+    pub fn set_portrait_passthrough(&self, enabled: bool) {
+        self.shared.lock().unwrap().portrait_passthrough = enabled;
     }
 
     pub fn set_transform(&self, transform: FrameTransform) {

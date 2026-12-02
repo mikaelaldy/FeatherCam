@@ -44,6 +44,12 @@ pub struct CameraCapability {
     pub label: String,
     pub max_zoom: f32,
     pub has_torch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_focus_lock: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_exposure_lock: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure_range: Option<[i32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +63,8 @@ pub enum ServerControl {
         fps: u32,
         bitrate_kbps: u32,
         battery_pct: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_rotation: Option<u16>,
     },
     Status {
         ok: bool,

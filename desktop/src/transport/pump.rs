@@ -67,6 +67,7 @@ pub(super) fn run(
                 shared.snapshot.telemetry.decoder_backend = None;
                 shared.queue.wait_for_keyframe(Instant::now());
             }
+            shared.snapshot.telemetry.dropped_frames = shared.queue.dropped_frames;
             (shared.snapshot.preview.is_some(), !shared.queue.is_empty())
         };
         if !live && now >= next_standby {
@@ -87,7 +88,7 @@ pub(super) fn run(
                         .map(|pixels| ((card, width, height), pixels));
                 }
                 if let Some((_, pixels)) = &standby {
-                    publish_webcam(shared, &mut sink, width, height, pixels);
+                    publish_webcam(shared, &mut sink, width, height, || pixels);
                 }
             }
             next_standby = now + STANDBY_INTERVAL;
@@ -115,6 +116,7 @@ struct Video {
     clock: Option<SenderClock>,
     metrics: Option<Metrics>,
     retry_at: Option<Instant>,
+    webcam_canvas: Vec<u8>,
 }
 
 impl Video {
@@ -245,7 +247,20 @@ impl Video {
         mut frame: DecodedFrame,
         output_size: &mut (u32, u32),
     ) {
-        let mut transform = shared.lock().unwrap().transform;
+        let (mut transform, portrait_passthrough) = {
+            let state = shared.lock().unwrap();
+            let mut transform = state.transform;
+            if state.auto_orientation
+                && let Some(rotation) = state
+                    .snapshot
+                    .capabilities
+                    .as_ref()
+                    .and_then(|info| info.suggested_rotation())
+            {
+                transform.rotation = rotation;
+            }
+            (transform, state.portrait_passthrough)
+        };
         transform.bottom_up = false;
         if transform != FrameTransform::default() {
             let mut pixels = vec![0; frame.rgba.len()];
@@ -287,8 +302,44 @@ impl Video {
             shared.decoder_error = None;
         }
         self.metrics.as_mut().unwrap().frames += 1;
-        *output_size = (frame.width, frame.height);
-        publish_webcam(shared, sink, frame.width, frame.height, &frame.rgba);
+        let portrait_fit = frame.width < frame.height && !portrait_passthrough;
+        *output_size = if portrait_fit {
+            (frame.height, frame.width)
+        } else {
+            (frame.width, frame.height)
+        };
+        let frame = frame.as_ref();
+        let canvas = &mut self.webcam_canvas;
+        publish_webcam(shared, sink, output_size.0, output_size.1, move || {
+            if portrait_fit {
+                fit_portrait_canvas(frame, canvas);
+                canvas.as_slice()
+            } else {
+                frame.rgba.as_slice()
+            }
+        });
+    }
+}
+
+// Preserve the complete portrait frame inside a landscape webcam canvas.
+fn fit_portrait_canvas(frame: &DecodedFrame, canvas: &mut Vec<u8>) {
+    let (source_width, source_height) = (frame.width as usize, frame.height as usize);
+    let (canvas_width, canvas_height) = (source_height, source_width);
+    let content_width = (source_width * canvas_height / source_height).max(1);
+    let left = (canvas_width - content_width) / 2;
+    canvas.resize(frame.rgba.len(), 0);
+    for (y, row) in canvas.chunks_exact_mut(canvas_width * 4).enumerate() {
+        let source_y = y * source_height / canvas_height;
+        let source_row = &frame.rgba[source_y * source_width * 4..][..source_width * 4];
+        let (before, rest) = row.split_at_mut(left * 4);
+        let (content, after) = rest.split_at_mut(content_width * 4);
+        for padding in before.chunks_exact_mut(4).chain(after.chunks_exact_mut(4)) {
+            padding.copy_from_slice(&[0, 0, 0, 255]);
+        }
+        for (x, pixel) in content.chunks_exact_mut(4).enumerate() {
+            let source_x = x * source_width / content_width;
+            pixel.copy_from_slice(&source_row[source_x * 4..][..4]);
+        }
     }
 }
 
@@ -329,17 +380,49 @@ impl SenderClock {
     }
 }
 
-fn publish_webcam(
+fn publish_webcam<'a>(
     shared: &Mutex<Shared>,
     sink: &mut Option<Box<dyn VirtualCameraSink>>,
     width: u32,
     height: u32,
-    pixels: &[u8],
+    pixels: impl FnOnce() -> &'a [u8],
 ) {
     if let Some(sink) = sink {
-        let result = sink.send_frame(width, height, pixels);
+        let result = sink.prepare_frame().and_then(|ready| {
+            if ready {
+                sink.send_frame(width, height, pixels()).map(|_| ())
+            } else {
+                Ok(())
+            }
+        });
         let mut shared = shared.lock().unwrap();
         shared.snapshot.telemetry.vcam_consumer_connected = sink.is_connected();
         shared.sink_error = result.err().map(|error| error.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portrait_compatibility_keeps_the_full_frame_and_opaque_padding() {
+        let frame = DecodedFrame {
+            width: 4,
+            height: 8,
+            timestamp_ms: 0,
+            rgba: (0..32).flat_map(|pixel| [pixel, 0, 0, 255]).collect(),
+        };
+        let mut canvas = Vec::new();
+        fit_portrait_canvas(&frame, &mut canvas);
+        assert_eq!(canvas.len(), 8 * 4 * 4);
+        for (y, row) in canvas.chunks_exact(8 * 4).enumerate() {
+            assert_eq!(&row[..12], &[0, 0, 0, 255].repeat(3));
+            assert_eq!(
+                &row[12..20],
+                &[8 * y as u8, 0, 0, 255, 8 * y as u8 + 2, 0, 0, 255]
+            );
+            assert_eq!(&row[20..], &[0, 0, 0, 255].repeat(3));
+        }
     }
 }

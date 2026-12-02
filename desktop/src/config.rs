@@ -67,6 +67,9 @@ pub struct Config {
     pub mirror_h: bool,
     pub flip_v: bool,
     pub rotation_deg: u16,
+    pub portrait_passthrough: bool,
+    pub preview_fill: bool,
+    pub auto_orientation: bool,
     pub auto_connect: bool,
     pub start_minimized: bool,
 }
@@ -83,6 +86,9 @@ impl Default for Config {
             mirror_h: false,
             flip_v: false,
             rotation_deg: 0,
+            portrait_passthrough: false,
+            preview_fill: false,
+            auto_orientation: false,
             auto_connect: true,
             start_minimized: false,
         }
@@ -160,8 +166,17 @@ impl Config {
         }
     }
 
-    pub fn format_command(&self) -> ClientControl {
+    pub fn source_format(&self, portrait: bool) -> (u32, u32, u32) {
         let (width, height, fps) = self.preset.format();
+        if portrait {
+            (height, width, fps)
+        } else {
+            (width, height, fps)
+        }
+    }
+
+    pub fn format_command(&self, portrait: bool) -> ClientControl {
+        let (width, height, fps) = self.source_format(portrait);
         ClientControl::SetFormat {
             width,
             height,
@@ -218,6 +233,9 @@ mod tests {
             mirror_h: true,
             flip_v: true,
             rotation_deg: 270,
+            portrait_passthrough: true,
+            preview_fill: true,
+            auto_orientation: true,
             auto_connect: false,
             start_minimized: true,
         };

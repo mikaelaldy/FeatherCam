@@ -18,6 +18,7 @@ pub(super) struct FrameQueue {
     pub reconfigure_revision: u64,
     pub config: Option<Arc<Frame>>,
     frames: VecDeque<Packet>,
+    pub dropped_frames: u64,
     synchronized: bool,
     waiting_since: Option<Instant>,
     last_request: Option<Instant>,
@@ -30,6 +31,7 @@ impl FrameQueue {
     }
 
     pub fn wait_for_keyframe(&mut self, now: Instant) {
+        self.dropped_frames += self.frames.len() as u64;
         self.frames.clear();
         self.synchronized = false;
         self.waiting_since.get_or_insert(now);
@@ -62,6 +64,7 @@ impl FrameQueue {
                         received_at: now,
                     });
                 } else {
+                    self.dropped_frames += 1;
                     self.waiting_since.get_or_insert(now);
                 }
             }
@@ -135,6 +138,7 @@ mod tests {
         push(&mut queue, MessageType::H264Delta, 9, now);
         push(&mut queue, MessageType::H264Delta, 10, now);
         assert!(queue.pop().is_none());
+        assert_eq!(queue.dropped_frames, 10);
         assert_eq!(queue.reconfigure_revision, revision);
         assert_eq!(queue.config.as_ref().unwrap().timestamp_ms, 0);
         let request_at = now + Duration::from_millis(200);
@@ -144,6 +148,7 @@ mod tests {
         push(&mut queue, MessageType::H264Keyframe, 11, request_at);
         push(&mut queue, MessageType::H264Delta, 12, request_at);
         assert!(!queue.needs_keyframe(request_at + Duration::from_secs(1)));
+        assert_eq!(queue.dropped_frames, 10);
         assert_eq!(queue.reconfigure_revision, revision);
         assert_eq!(queue.pop().unwrap().frame.timestamp_ms, 11);
         assert_eq!(queue.pop().unwrap().frame.timestamp_ms, 12);

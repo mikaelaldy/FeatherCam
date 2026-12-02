@@ -37,6 +37,11 @@ pub enum VcamError {
 pub type Result<T> = std::result::Result<T, VcamError>;
 
 pub trait VirtualCameraSink: Send {
+    /// Discover a consumer before preparing pixels that may never be read.
+    fn prepare_frame(&mut self) -> Result<bool> {
+        Ok(true)
+    }
+
     fn send_frame(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<SendOutcome>;
     fn is_connected(&self) -> bool;
 }

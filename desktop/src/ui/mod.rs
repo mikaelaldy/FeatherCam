@@ -6,8 +6,8 @@ mod widgets;
 
 use controls::Controls;
 use eframe::egui::{
-    self, Align, CentralPanel, Color32, Frame, Layout, Margin, Rect, ScrollArea, Sense, SidePanel,
-    Stroke, StrokeKind, TextEdit, TextureHandle, TopBottomPanel, Ui, Vec2, ViewportCommand, vec2,
+    self, CentralPanel, Color32, Frame, Margin, Rect, ScrollArea, Sense, SidePanel, Stroke,
+    StrokeKind, TextEdit, TextureHandle, TopBottomPanel, Ui, Vec2, ViewportCommand, vec2,
 };
 use feathercam_desktop::{
     config::Config,
@@ -59,6 +59,8 @@ pub struct Studio {
     input_error: Option<&'static str>,
     preview: Option<(Arc<DecodedFrame>, TextureHandle)>,
     controls: Controls,
+    fullscreen_preview: bool,
+    inspector_visible: bool,
 }
 
 impl Studio {
@@ -83,6 +85,8 @@ impl Studio {
         let registered = is_unity_capture_registered();
         let receiver = Receiver::start(sink, registered);
         receiver.set_transform(settings.transform());
+        receiver.set_portrait_passthrough(settings.portrait_passthrough);
+        receiver.set_auto_orientation(settings.auto_orientation);
         if let Some(error) = sink_error {
             receiver.report_webcam_error(error);
         }
@@ -109,6 +113,8 @@ impl Studio {
             input_error: None,
             preview: None,
             controls: Controls::default(),
+            fullscreen_preview: false,
+            inspector_visible: true,
         }
     }
 
@@ -285,10 +291,12 @@ impl Studio {
             return;
         }
         self.restore_format_after_camera = None;
-        if (info.width, info.height, info.fps) != self.settings.preset.format()
+        let portrait = info.width < info.height;
+        if (info.width, info.height, info.fps) != self.settings.source_format(portrait)
             || info.bitrate_kbps != self.settings.bitrate_kbps
         {
-            self.receiver.send_control(self.settings.format_command());
+            self.receiver
+                .send_control(self.settings.format_command(portrait));
         }
     }
 
@@ -310,6 +318,9 @@ impl Studio {
                 ui.horizontal_centered(|ui| {
                     ui.label(title("FeatherCam"));
                     dot(ui, signal(&snapshot.telemetry));
+                    if ui.available_width() >= 400.0 {
+                        ui.label(label(connection_label(snapshot.telemetry.connection_state)));
+                    }
                     right(ui, |ui| {
                         let action = if can_disconnect {
                             ("Disconnect", ButtonStyle::Danger)
@@ -535,6 +546,13 @@ impl Studio {
                 let bounds = stage.shrink(1.0);
                 let source = vec2(frame.width as f32, frame.height as f32);
                 let scale = (bounds.width() / source.x).min(bounds.height() / source.y);
+                if self.settings.preview_fill {
+                    let fill = (bounds.width() / source.x).max(bounds.height() / source.y);
+                    let visible = bounds.size() / (source * fill);
+                    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), visible);
+                    ui.painter().image(texture.id(), bounds, uv, Color32::WHITE);
+                    return stage;
+                }
                 let rect = Rect::from_center_size(bounds.center(), source * scale);
                 let radius = 9.0_f32.min(rect.width().min(rect.height()) * 0.5);
                 rounded_image(ui, texture.id(), rect, radius);
@@ -549,9 +567,10 @@ impl Studio {
                 ConnectionState::Connecting => {
                     ("Waiting for phone", "Keep FeatherCam open on your phone.")
                 }
-                ConnectionState::Connected => {
-                    ("Waiting for phone", "Start the camera on your phone.")
-                }
+                ConnectionState::Connected => (
+                    "Waiting for video",
+                    "Check that the phone camera is running.",
+                ),
                 ConnectionState::Disconnected
                     if self.settings.transport_mode == TransportMode::Wifi =>
                 {
@@ -565,16 +584,18 @@ impl Studio {
                     "Plug in your phone or switch to Wi-Fi.",
                 ),
             };
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(stage.shrink(14.0))
-                    .layout(Layout::top_down(Align::Center)),
-                |ui| {
-                    ui.add_space((stage.height() * 0.5 - 38.0).max(0.0));
-                    heading(ui, message);
-                    ui.label(label(hint));
-                },
-            );
+            for (text, y, style, color) in [
+                (message, -11.0, egui::TextStyle::Body, INK),
+                (hint, 12.0, egui::TextStyle::Small, MUTED),
+            ] {
+                ui.painter().text(
+                    stage.center() + vec2(0.0, y),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    style.resolve(ui.style()),
+                    color,
+                );
+            }
             stage
         };
         ui.painter()
@@ -591,7 +612,7 @@ impl Studio {
             )
             .show(ctx, |ui| {
                 hairline(ui, ui.max_rect().expand2(vec2(8.0, 0.0)), false);
-                let compact = ui.available_width() < 410.0;
+                let compact = ui.available_width() < 470.0;
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     dot(ui, signal(telemetry));
@@ -624,7 +645,14 @@ impl Studio {
                         }
                         None => {}
                     }
-                    ui.label(label(if telemetry.vcam_consumer_connected {
+                    ui.label(label(if compact {
+                        match telemetry.connection_state {
+                            ConnectionState::Connected => "Connected",
+                            ConnectionState::Connecting => "Connecting",
+                            ConnectionState::Reconnecting => "Reconnecting",
+                            ConnectionState::Disconnected => "Disconnected",
+                        }
+                    } else if telemetry.vcam_consumer_connected {
                         "Webcam active"
                     } else {
                         "Standby"
@@ -640,15 +668,21 @@ impl Studio {
                         } else {
                             "—".into()
                         };
+                        let dropped = if compact {
+                            String::new()
+                        } else {
+                            format!(" · {} dropped", telemetry.dropped_frames)
+                        };
                         let metrics = format!(
-                            "{fps} fps · {} ms · {bitrate} Mbps · {}%",
+                            "{fps} fps · {} ms · {bitrate} Mbps · {}%{dropped}",
                             telemetry.latency_ms.map_or("—".into(), |ms| ms.to_string()),
                             telemetry
                                 .battery_pct
                                 .map_or("—".into(), |percent| percent.to_string()),
                         );
-                        ui.label(tabular(ui, &metrics, INK))
-                            .on_hover_text("Estimated video latency and phone battery");
+                        ui.label(tabular(ui, &metrics, INK)).on_hover_text(
+                            "Estimated video latency, phone battery, and receiver queue drops",
+                        );
                     });
                 });
             });
@@ -663,33 +697,108 @@ impl Studio {
         }
     }
 
+    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        self.fullscreen_preview = !self.fullscreen_preview;
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen_preview));
+    }
+
+    fn preview_toolbar(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
+        ui.horizontal(|ui| {
+            track(ui, |ui| {
+                for (fill, name) in [(false, "Fit"), (true, "Fill")] {
+                    if button(
+                        ui,
+                        name,
+                        ButtonStyle::Segment(self.settings.preview_fill == fill),
+                    )
+                    .on_hover_text("Preview framing only")
+                    .clicked()
+                    {
+                        self.settings.preview_fill = fill;
+                    }
+                }
+                let name = if self.fullscreen_preview {
+                    "Exit fullscreen"
+                } else {
+                    "Fullscreen"
+                };
+                if button(ui, name, ButtonStyle::SegmentAction)
+                    .on_hover_text("F11. Press Escape to exit fullscreen.")
+                    .clicked()
+                {
+                    self.toggle_fullscreen(ui.ctx());
+                }
+                if !self.fullscreen_preview
+                    && button(ui, "Controls", ButtonStyle::Segment(self.inspector_visible))
+                        .on_hover_text("Show or hide the camera inspector")
+                        .clicked()
+                {
+                    self.inspector_visible = !self.inspector_visible;
+                }
+                if let Some(frame) = &snapshot.preview {
+                    ui.add_space(8.0);
+                    let padded = frame.width < frame.height && !self.settings.portrait_passthrough;
+                    let resolution = format!("{} × {}", frame.width, frame.height);
+                    let help = if padded {
+                        format!(
+                            "Preview resolution. Webcam canvas is {} × {} with side bars.",
+                            frame.height, frame.width
+                        )
+                    } else {
+                        "Preview and webcam source resolution".into()
+                    };
+                    ui.label(label(resolution)).on_hover_text(help);
+                }
+            });
+        });
+        ui.add_space(4.0);
+    }
+
     fn render(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
+        if ctx.input(|input| {
+            input.key_pressed(egui::Key::F11)
+                || (self.fullscreen_preview && input.key_pressed(egui::Key::Escape))
+        }) {
+            self.toggle_fullscreen(ctx);
+        }
+        if self.fullscreen_preview {
+            CentralPanel::default()
+                .frame(Frame::new().fill(BG))
+                .show(ctx, |ui| {
+                    self.preview_toolbar(ui, snapshot);
+                    self.viewfinder(ui, snapshot, ui.available_size());
+                });
+            return;
+        }
         self.header(ctx, snapshot);
         Self::footer(ctx, &snapshot.telemetry, self.settings.transport_mode);
         if ctx.screen_rect().width() >= 820.0 {
-            SidePanel::right("inspector")
-                .resizable(false)
-                .exact_width(360.0)
-                .frame(Frame::new().fill(SURFACE).inner_margin(14))
-                .show(ctx, |ui| {
-                    ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            self.devices(ui, snapshot);
-                            self.guidance(ui, &snapshot.telemetry);
-                            self.connection_error(ui, snapshot);
-                            divider(ui);
-                            self.controls.show(
-                                ui,
-                                &self.receiver,
-                                snapshot.capabilities.as_ref(),
-                                &mut self.settings,
-                            );
-                        });
-                });
+            if self.inspector_visible {
+                SidePanel::right("inspector")
+                    .resizable(false)
+                    .exact_width(360.0)
+                    .frame(Frame::new().fill(SURFACE).inner_margin(14))
+                    .show(ctx, |ui| {
+                        ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                self.devices(ui, snapshot);
+                                self.guidance(ui, &snapshot.telemetry);
+                                self.connection_error(ui, snapshot);
+                                divider(ui);
+                                self.controls.show(
+                                    ui,
+                                    &self.receiver,
+                                    snapshot.capabilities.as_ref(),
+                                    &mut self.settings,
+                                );
+                            });
+                    });
+            }
             CentralPanel::default()
                 .frame(Frame::new().fill(BG).inner_margin(16))
                 .show(ctx, |ui| {
+                    self.preview_toolbar(ui, snapshot);
                     self.viewfinder(ui, snapshot, ui.available_size());
                 });
             return;
@@ -705,22 +814,29 @@ impl Studio {
                         self.devices(ui, snapshot);
                         self.guidance(ui, &snapshot.telemetry);
                         let width = ui.available_width();
-                        let height = (width * 9.0 / 16.0).min(height_limit);
+                        let ratio = snapshot
+                            .preview
+                            .as_ref()
+                            .map_or(9.0 / 16.0, |frame| frame.height as f32 / frame.width as f32);
+                        let height = (width * ratio).min(height_limit);
+                        self.preview_toolbar(ui, snapshot);
                         self.viewfinder(ui, snapshot, vec2(width, height));
                         self.connection_error(ui, snapshot);
-                        ui.add_space(4.0);
-                        Frame::new()
-                            .fill(SURFACE)
-                            .corner_radius(10)
-                            .inner_margin(14)
-                            .show(ui, |ui| {
-                                self.controls.show(
-                                    ui,
-                                    &self.receiver,
-                                    snapshot.capabilities.as_ref(),
-                                    &mut self.settings,
-                                );
-                            });
+                        if self.inspector_visible {
+                            ui.add_space(4.0);
+                            Frame::new()
+                                .fill(SURFACE)
+                                .corner_radius(10)
+                                .inner_margin(14)
+                                .show(ui, |ui| {
+                                    self.controls.show(
+                                        ui,
+                                        &self.receiver,
+                                        snapshot.capabilities.as_ref(),
+                                        &mut self.settings,
+                                    );
+                                });
+                        }
                     });
             });
     }
@@ -750,6 +866,10 @@ impl eframe::App for Studio {
             self.preview = None;
         }
         if self.settings != previous {
+            self.receiver
+                .set_portrait_passthrough(self.settings.portrait_passthrough);
+            self.receiver
+                .set_auto_orientation(self.settings.auto_orientation);
             self.settings_writer.save(&self.settings);
         }
         if !visible || minimized {
@@ -759,7 +879,10 @@ impl eframe::App for Studio {
             return;
         }
         ctx.request_repaint_after(if snapshot.preview.is_some() {
-            Duration::from_millis(16)
+            let fps = snapshot.capabilities.as_ref().map_or(30, |phone| phone.fps);
+            Duration::from_millis(1000 / u64::from(fps.clamp(20, 60)))
+        } else if snapshot.telemetry.connection_state == ConnectionState::Disconnected {
+            Duration::from_millis(250)
         } else {
             Duration::from_millis(100)
         });
@@ -845,6 +968,8 @@ mod tests {
             input_error: None,
             preview: None,
             controls: Controls::default(),
+            fullscreen_preview: false,
+            inspector_visible: true,
         };
         let snapshot = Snapshot {
             telemetry: Telemetry {
@@ -955,12 +1080,15 @@ mod tests {
                     stage.contains_rect(video),
                     "{video:?} extends beyond {stage:?}"
                 );
-                assert!((video.center() - stage.center()).length() < 1.0);
+                assert!((video.center().x - stage.center().x).abs() < 1.0);
+                let controls_height = 2.0 * (video.center().y - stage.center().y);
+                assert!((20.0..50.0).contains(&controls_height));
                 assert!(
                     (video.width() / video.height() - width as f32 / height as f32).abs() < 0.01
                 );
                 assert!(
-                    video.width() > stage.width() - 3.0 || video.height() > stage.height() - 3.0
+                    video.width() > stage.width() - 3.0
+                        || video.height() > stage.height() - controls_height - 3.0
                 );
 
                 let header_track = output
@@ -980,9 +1108,9 @@ mod tests {
                     .expect("transport track was painted");
                 assert!(header_track.width() < 110.0 && header_track.right() > size.x - 145.0);
 
-                let mut visible_controls = vec!["Landscape", "Portrait", "Reset", "Optics & phone"];
+                let mut visible_controls = vec!["Landscape", "Portrait", "Reset"];
                 if size.y == 1080.0 {
-                    visible_controls.push("Start in tray");
+                    visible_controls.extend(["Optics & phone", "Start in tray"]);
                 }
                 for name in visible_controls {
                     assert!(output.shapes.iter().any(|clipped| {
