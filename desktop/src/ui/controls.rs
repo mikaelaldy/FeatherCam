@@ -1,5 +1,5 @@
 use super::widgets::*;
-use eframe::egui::{Frame, Ui};
+use eframe::egui::{Grid, Ui, vec2};
 use feathercam_desktop::{
     config::{Config, Preset},
     protocol::{CameraCapability, ClientControl},
@@ -68,143 +68,145 @@ impl Controls {
                 .iter()
                 .find(|camera| camera.id == info.active_camera_id)
         });
-        Frame::new()
-            .fill(SURFACE)
-            .corner_radius(10)
-            .inner_margin(14)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 4.0;
-                ui.horizontal(|ui| {
-                    heading(ui, "Camera & format");
-                    right(ui, |ui| {
-                        ui.add_enabled_ui(info.is_some(), |ui| {
-                            combo(
-                                ui,
-                                "lens",
-                                active.map_or("No phone connected", |camera| &camera.label),
-                                152.0,
-                                |ui| {
-                                    if let Some(info) = info {
-                                        for camera in &info.cameras {
-                                            if ui
-                                                .selectable_label(
-                                                    camera.id == info.active_camera_id,
-                                                    body(&camera.label),
-                                                )
-                                                .clicked()
-                                            {
-                                                settings.preferred_camera_id =
-                                                    Some(camera.id.clone());
-                                                if camera.id != info.active_camera_id {
-                                                    receiver.send_control(
-                                                        ClientControl::SetCamera {
-                                                            camera_id: camera.id.clone(),
-                                                        },
-                                                    );
-                                                }
+        ui.scope(|ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                heading(ui, "Camera & format");
+                right(ui, |ui| {
+                    ui.add_enabled_ui(info.is_some(), |ui| {
+                        combo(
+                            ui,
+                            "lens",
+                            active.map_or("No phone connected", |camera| &camera.label),
+                            152.0,
+                            |ui| {
+                                if let Some(info) = info {
+                                    for camera in &info.cameras {
+                                        if ui
+                                            .selectable_label(
+                                                camera.id == info.active_camera_id,
+                                                body(&camera.label),
+                                            )
+                                            .clicked()
+                                        {
+                                            settings.preferred_camera_id = Some(camera.id.clone());
+                                            if camera.id != info.active_camera_id {
+                                                receiver.send_control(ClientControl::SetCamera {
+                                                    camera_id: camera.id.clone(),
+                                                });
                                             }
                                         }
                                     }
-                                },
-                            );
-                        });
-                        ui.label(label("Lens"));
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.label(label("Format"));
-                    track(ui, |ui| {
-                        for preset in Preset::ALL {
-                            let selected = settings.preset == preset;
-                            if button(ui, preset.label(), ButtonStyle::Segment(selected)).clicked()
-                                && !selected
-                            {
-                                settings.preset = preset;
-                                settings.bitrate_kbps = preset.default_bitrate();
-                                if info.is_some() {
-                                    receiver.send_control(settings.format_command());
                                 }
-                            }
-                        }
+                            },
+                        );
                     });
-                });
-                let mut bitrate = settings.bitrate_kbps as f32 / 1000.0;
-                let committed = slider(ui, "Bitrate", &mut bitrate, 2.0..=12.0, 0.1, |value| {
-                    format!("{value:.1} Mbps")
-                });
-                settings.bitrate_kbps = (bitrate * 1000.0).round() as u32;
-                if committed && info.is_some() {
-                    receiver.send_control(settings.format_command());
-                }
-
-                divider(ui);
-                let previous = settings.transform();
-                let mut transform = previous;
-                ui.horizontal(|ui| {
-                    heading(ui, "Framing");
-                    right(ui, |ui| {
-                        track(ui, |ui| {
-                            if button(ui, "Mirror H", ButtonStyle::Segment(transform.mirror_h))
-                                .clicked()
-                            {
-                                transform.mirror_h = !transform.mirror_h;
-                            }
-                            if button(ui, "Flip V", ButtonStyle::Segment(transform.flip_v))
-                                .clicked()
-                            {
-                                transform.flip_v = !transform.flip_v;
-                            }
-                            let (angle, next) = match transform.rotation {
-                                Rotation::Deg0 => ("Rotate 0°", Rotation::Deg90),
-                                Rotation::Deg90 => ("Rotate 90°", Rotation::Deg180),
-                                Rotation::Deg180 => ("Rotate 180°", Rotation::Deg270),
-                                Rotation::Deg270 => ("Rotate 270°", Rotation::Deg0),
-                            };
-                            if button(
-                                ui,
-                                angle,
-                                ButtonStyle::Segment(transform.rotation != Rotation::Deg0),
-                            )
-                            .on_hover_text("Turn the video 90° clockwise")
-                            .clicked()
-                            {
-                                transform.rotation = next;
-                            }
-                            if button(ui, "Reset", ButtonStyle::Segment(false)).clicked() {
-                                transform = FrameTransform::default();
-                            }
-                        })
-                    });
-                });
-                if transform != previous {
-                    settings.mirror_h = transform.mirror_h;
-                    settings.flip_v = transform.flip_v;
-                    settings.rotation_deg = match transform.rotation {
-                        Rotation::Deg0 => 0,
-                        Rotation::Deg90 => 90,
-                        Rotation::Deg180 => 180,
-                        Rotation::Deg270 => 270,
-                    };
-                    receiver.set_transform(transform);
-                }
-
-                divider(ui);
-                heading(ui, "Optics & phone");
-                ui.add_enabled_ui(info.is_some(), |ui| self.optics(ui, receiver, active));
-                divider(ui);
-                ui.horizontal(|ui| {
-                    toggle(ui, "Auto-connect", &mut settings.auto_connect);
-                    toggle(ui, "Start in tray", &mut settings.start_minimized)
-                        .on_hover_text("Hide the window in the tray on the next launch");
+                    ui.label(label("Lens"));
                 });
             });
+            ui.horizontal(|ui| {
+                ui.label(label("Format"));
+                track(ui, |ui| {
+                    for preset in Preset::ALL {
+                        let selected = settings.preset == preset;
+                        if button(ui, preset.label(), ButtonStyle::Segment(selected)).clicked()
+                            && !selected
+                        {
+                            settings.preset = preset;
+                            settings.bitrate_kbps = preset.default_bitrate();
+                            if info.is_some() {
+                                receiver.send_control(settings.format_command());
+                            }
+                        }
+                    }
+                });
+            });
+            let mut bitrate = settings.bitrate_kbps as f32 / 1000.0;
+            let committed = slider(ui, "Bitrate", &mut bitrate, 2.0..=12.0, 0.1, |value| {
+                format!("{value:.1} Mbps")
+            });
+            settings.bitrate_kbps = (bitrate * 1000.0).round() as u32;
+            if committed && info.is_some() {
+                receiver.send_control(settings.format_command());
+            }
+
+            divider(ui);
+            Self::orientation_and_framing(ui, receiver, settings);
+
+            divider(ui);
+            heading(ui, "Optics & phone");
+            ui.add_enabled_ui(info.is_some(), |ui| self.optics(ui, receiver, active));
+            divider(ui);
+            ui.horizontal(|ui| {
+                toggle(ui, "Auto-connect", &mut settings.auto_connect);
+                toggle(ui, "Start in tray", &mut settings.start_minimized)
+                    .on_hover_text("Hide the window in the tray on the next launch");
+            });
+        });
+    }
+
+    fn orientation_and_framing(ui: &mut Ui, receiver: &Receiver, settings: &mut Config) {
+        heading(ui, "Orientation & framing");
+        let previous = settings.transform();
+        let mut transform = previous;
+        Grid::new("orientation-and-framing")
+            .num_columns(2)
+            .spacing(vec2(8.0, 4.0))
+            .show(ui, |ui| {
+                ui.label(label("Orientation"));
+                track(ui, |ui| {
+                    for (orientation, name) in [
+                        (Orientation::Landscape, "Landscape"),
+                        (Orientation::Portrait, "Portrait"),
+                    ] {
+                        let selected =
+                            Orientation::from_rotation(transform.rotation) == orientation;
+                        if button(ui, name, ButtonStyle::Segment(selected)).clicked() {
+                            transform.rotation = orientation.apply(transform.rotation);
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label(label("Adjust"));
+                track(ui, |ui| {
+                    let angle = rotation_degrees(transform.rotation);
+                    if button(
+                        ui,
+                        &format!("Rotate · {angle}°"),
+                        ButtonStyle::SegmentAction,
+                    )
+                    .on_hover_text("Rotate 90° clockwise")
+                    .clicked()
+                    {
+                        transform.rotation = next_rotation(transform.rotation);
+                    }
+                    if button(ui, "Mirror H", ButtonStyle::Segment(transform.mirror_h)).clicked() {
+                        transform.mirror_h = !transform.mirror_h;
+                    }
+                    if button(ui, "Flip V", ButtonStyle::Segment(transform.flip_v)).clicked() {
+                        transform.flip_v = !transform.flip_v;
+                    }
+                    if button(ui, "Reset", ButtonStyle::SegmentAction).clicked() {
+                        transform = FrameTransform::default();
+                    }
+                });
+                ui.end_row();
+            });
+
+        if transform != previous {
+            settings.rotation_deg = rotation_degrees(transform.rotation);
+            settings.mirror_h = transform.mirror_h;
+            settings.flip_v = transform.flip_v;
+            receiver.set_transform(transform);
+        }
     }
 
     fn optics(&mut self, ui: &mut Ui, receiver: &Receiver, active: Option<&CameraCapability>) {
         let (mut af_lock, mut ae_lock, mut torch, mut ev_comp, mut zoom) =
             (None, None, None, None, None);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             if button(ui, "Focus lock", ButtonStyle::Pill(self.optics.focus)).clicked() {
                 self.optics.focus = !self.optics.focus;
@@ -268,5 +270,79 @@ impl Controls {
         receiver.send_control(ClientControl::SetBlackout {
             enabled: self.blackout,
         });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Orientation {
+    Landscape,
+    Portrait,
+}
+
+impl Orientation {
+    fn from_rotation(rotation: Rotation) -> Self {
+        match rotation {
+            Rotation::Deg0 | Rotation::Deg180 => Self::Landscape,
+            Rotation::Deg90 | Rotation::Deg270 => Self::Portrait,
+        }
+    }
+
+    fn apply(self, rotation: Rotation) -> Rotation {
+        if self == Self::from_rotation(rotation) {
+            return rotation;
+        }
+        match self {
+            Self::Landscape => Rotation::Deg0,
+            Self::Portrait => Rotation::Deg90,
+        }
+    }
+}
+
+fn rotation_degrees(rotation: Rotation) -> u16 {
+    match rotation {
+        Rotation::Deg0 => 0,
+        Rotation::Deg90 => 90,
+        Rotation::Deg180 => 180,
+        Rotation::Deg270 => 270,
+    }
+}
+
+fn next_rotation(rotation: Rotation) -> Rotation {
+    match rotation {
+        Rotation::Deg0 => Rotation::Deg90,
+        Rotation::Deg90 => Rotation::Deg180,
+        Rotation::Deg180 => Rotation::Deg270,
+        Rotation::Deg270 => Rotation::Deg0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choosing_orientation_preserves_matching_rotations_and_switches_to_upright() {
+        use Rotation::*;
+
+        for (rotation, landscape, portrait) in [
+            (Deg0, Deg0, Deg90),
+            (Deg90, Deg0, Deg90),
+            (Deg180, Deg180, Deg90),
+            (Deg270, Deg0, Deg270),
+        ] {
+            assert_eq!(Orientation::Landscape.apply(rotation), landscape);
+            assert_eq!(Orientation::Portrait.apply(rotation), portrait);
+        }
+    }
+
+    #[test]
+    fn rotate_advances_clockwise_through_all_four_angles() {
+        use Rotation::*;
+
+        let mut rotation = Deg0;
+        for expected in [Deg90, Deg180, Deg270, Deg0] {
+            rotation = next_rotation(rotation);
+            assert_eq!(rotation, expected);
+        }
     }
 }

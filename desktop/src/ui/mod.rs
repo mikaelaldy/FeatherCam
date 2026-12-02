@@ -6,8 +6,8 @@ mod widgets;
 
 use controls::Controls;
 use eframe::egui::{
-    self, Align, CentralPanel, Color32, Frame, Layout, Margin, Rect, ScrollArea, Sense, Stroke,
-    StrokeKind, TextEdit, TextureHandle, TopBottomPanel, Ui, ViewportCommand, vec2,
+    self, Align, CentralPanel, Color32, Frame, Layout, Margin, Rect, ScrollArea, Sense, SidePanel,
+    Stroke, StrokeKind, TextEdit, TextureHandle, TopBottomPanel, Ui, Vec2, ViewportCommand, vec2,
 };
 use feathercam_desktop::{
     config::Config,
@@ -294,6 +294,11 @@ impl Studio {
 
     fn header(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
         let can_disconnect = snapshot.telemetry.connection_state != ConnectionState::Disconnected;
+        let transport = if can_disconnect {
+            snapshot.telemetry.transport_mode
+        } else {
+            self.settings.transport_mode
+        };
         TopBottomPanel::top("connection")
             .exact_height(52.0)
             .frame(
@@ -320,16 +325,14 @@ impl Studio {
                             }
                         }
                         ui.add_enabled_ui(!can_disconnect, |ui| {
+                            ui.set_opacity(1.0);
                             track(ui, |ui| {
+                                // The header actions are laid out from right to left.
                                 for (mode, name) in
-                                    [(TransportMode::Usb, "USB"), (TransportMode::Wifi, "Wi-Fi")]
+                                    [(TransportMode::Wifi, "Wi-Fi"), (TransportMode::Usb, "USB")]
                                 {
-                                    if button(
-                                        ui,
-                                        name,
-                                        ButtonStyle::Segment(self.settings.transport_mode == mode),
-                                    )
-                                    .clicked()
+                                    if button(ui, name, ButtonStyle::Segment(transport == mode))
+                                        .clicked()
                                     {
                                         self.settings.transport_mode = mode;
                                         self.input_error = None;
@@ -424,7 +427,7 @@ impl Studio {
                                 .margin(Margin::symmetric(10, 7))
                                 .desired_width((ui.available_width() - 22.0).max(85.0)),
                         );
-                        focus(ui, &input, 6);
+                        focus(ui, &input, 6, HOVER);
                         if input.changed() {
                             self.auto_pending = false;
                             self.input_error = None;
@@ -455,6 +458,7 @@ impl Studio {
             .corner_radius(6)
             .inner_margin(8)
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 if missing_driver {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(label("Virtual webcam driver missing.").color(INK));
@@ -499,14 +503,13 @@ impl Studio {
         ui.add_space(6.0);
     }
 
-    fn viewfinder(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
-        let width = ui.available_width();
-        let (stage, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+    fn viewfinder(&mut self, ui: &mut Ui, snapshot: &Snapshot, size: Vec2) {
+        let (stage, _) = ui.allocate_exact_size(size, Sense::hover());
         if !ui.is_rect_visible(stage) {
             return;
         }
         ui.painter().rect_filled(stage, 10, BG);
-        if let Some(frame) = &snapshot.preview {
+        let outline = if let Some(frame) = &snapshot.preview {
             if self
                 .preview
                 .as_ref()
@@ -528,18 +531,15 @@ impl Studio {
                 };
                 self.preview = Some((Arc::clone(frame), texture));
             }
-            if let Some((frame, texture)) = &self.preview {
+            self.preview.as_ref().map_or(stage, |(frame, texture)| {
                 let bounds = stage.shrink(1.0);
                 let source = vec2(frame.width as f32, frame.height as f32);
                 let scale = (bounds.width() / source.x).min(bounds.height() / source.y);
                 let rect = Rect::from_center_size(bounds.center(), source * scale);
-                let radius = if (bounds.size() - rect.size()).length() < 4.0 {
-                    9.0
-                } else {
-                    0.0
-                };
+                let radius = 9.0_f32.min(rect.width().min(rect.height()) * 0.5);
                 rounded_image(ui, texture.id(), rect, radius);
-            }
+                rect.expand(1.0)
+            })
         } else {
             self.preview = None;
             let (message, hint) = match snapshot.telemetry.connection_state {
@@ -575,9 +575,10 @@ impl Studio {
                     ui.label(label(hint));
                 },
             );
-        }
+            stage
+        };
         ui.painter()
-            .rect_stroke(stage, 10, LINE, StrokeKind::Inside);
+            .rect_stroke(outline, 10, LINE, StrokeKind::Inside);
     }
 
     fn footer(ctx: &egui::Context, telemetry: &Telemetry, selected: TransportMode) {
@@ -652,34 +653,74 @@ impl Studio {
                 });
             });
     }
+    fn connection_error(&self, ui: &mut Ui, snapshot: &Snapshot) {
+        let discovery_error = match self.settings.transport_mode {
+            TransportMode::Usb => snapshot.usb_error.as_deref(),
+            TransportMode::Wifi => snapshot.wifi_error.as_deref(),
+        };
+        if let Some(error) = snapshot.telemetry.last_error.as_deref().or(discovery_error) {
+            ui.label(label(error).color(INK));
+        }
+    }
+
     fn render(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
         self.header(ctx, snapshot);
         Self::footer(ctx, &snapshot.telemetry, self.settings.transport_mode);
+        if ctx.screen_rect().width() >= 820.0 {
+            SidePanel::right("inspector")
+                .resizable(false)
+                .exact_width(360.0)
+                .frame(Frame::new().fill(SURFACE).inner_margin(14))
+                .show(ctx, |ui| {
+                    ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.devices(ui, snapshot);
+                            self.guidance(ui, &snapshot.telemetry);
+                            self.connection_error(ui, snapshot);
+                            divider(ui);
+                            self.controls.show(
+                                ui,
+                                &self.receiver,
+                                snapshot.capabilities.as_ref(),
+                                &mut self.settings,
+                            );
+                        });
+                });
+            CentralPanel::default()
+                .frame(Frame::new().fill(BG).inner_margin(16))
+                .show(ctx, |ui| {
+                    self.viewfinder(ui, snapshot, ui.available_size());
+                });
+            return;
+        }
+
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(12))
             .show(ctx, |ui| {
+                let height_limit = (ui.available_height() * 0.44).max(200.0);
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         self.devices(ui, snapshot);
                         self.guidance(ui, &snapshot.telemetry);
-                        self.viewfinder(ui, snapshot);
-                        let discovery_error = match self.settings.transport_mode {
-                            TransportMode::Usb => snapshot.usb_error.as_deref(),
-                            TransportMode::Wifi => snapshot.wifi_error.as_deref(),
-                        };
-                        if let Some(error) =
-                            snapshot.telemetry.last_error.as_deref().or(discovery_error)
-                        {
-                            ui.label(label(error).color(INK));
-                        }
+                        let width = ui.available_width();
+                        let height = (width * 9.0 / 16.0).min(height_limit);
+                        self.viewfinder(ui, snapshot, vec2(width, height));
+                        self.connection_error(ui, snapshot);
                         ui.add_space(4.0);
-                        self.controls.show(
-                            ui,
-                            &self.receiver,
-                            snapshot.capabilities.as_ref(),
-                            &mut self.settings,
-                        );
+                        Frame::new()
+                            .fill(SURFACE)
+                            .corner_radius(10)
+                            .inner_margin(14)
+                            .show(ui, |ui| {
+                                self.controls.show(
+                                    ui,
+                                    &self.receiver,
+                                    snapshot.capabilities.as_ref(),
+                                    &mut self.settings,
+                                );
+                            });
                     });
             });
     }
@@ -780,11 +821,8 @@ fn signal(telemetry: &Telemetry) -> Color32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn studio_fits_the_minimum_window_and_keeps_a_sixteen_by_nine_viewfinder() {
-        let ctx = egui::Context::default();
-        install(&ctx);
-        let mut app = Studio {
+    fn studio_fixture() -> (Studio, Snapshot) {
+        let app = Studio {
             receiver: Receiver::start(None, true),
             tray: None,
             show_requested: Arc::default(),
@@ -826,33 +864,134 @@ mod tests {
             },
             ..Snapshot::default()
         };
-        let output = ctx.run(
+        (app, snapshot)
+    }
+
+    fn render_at(
+        app: &mut Studio,
+        ctx: &egui::Context,
+        snapshot: &Snapshot,
+        size: Vec2,
+    ) -> egui::FullOutput {
+        ctx.run(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 580.0))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
             },
-            |ctx| app.render(ctx, &snapshot),
-        );
-        let viewfinder = output
-            .shapes
-            .iter()
-            .find_map(|clipped| match &clipped.shape {
-                egui::Shape::Rect(shape)
-                    if shape.stroke == LINE && shape.corner_radius == 10.into() =>
-                {
-                    Some(shape.rect)
-                }
-                _ => None,
-            })
-            .expect("viewfinder outline was not painted");
-        assert!(viewfinder.width() > 355.0);
-        assert!((viewfinder.width() / viewfinder.height() - 16.0 / 9.0).abs() < 0.01);
-        for shape in &output.shapes {
-            let bounds = shape.shape.visual_bounding_rect();
-            assert!(
-                bounds.left() >= -1.0 && bounds.right() <= 401.0,
-                "{bounds:?}"
+            |ctx| app.render(ctx, snapshot),
+        )
+    }
+
+    #[test]
+    fn compact_studio_fits_the_minimum_window_and_caps_the_viewfinder_height() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let (mut app, snapshot) = studio_fixture();
+        for size in [vec2(400.0, 580.0), vec2(460.0, 740.0), vec2(819.0, 740.0)] {
+            let output = render_at(&mut app, &ctx, &snapshot, size);
+            let viewfinder = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape)
+                        if shape.stroke == LINE && shape.corner_radius == 10.into() =>
+                    {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .expect("viewfinder outline was not painted");
+            let height_limit = ((size.y - 52.0 - 32.0 - 24.0) * 0.44).max(200.0);
+            let expected_height = (viewfinder.width() * 9.0 / 16.0).min(height_limit);
+            assert!(viewfinder.width() > size.x - 45.0);
+            assert!((viewfinder.height() - expected_height).abs() < 1.0);
+            for shape in &output.shapes {
+                let bounds = shape.shape.visual_bounding_rect();
+                assert!(
+                    bounds.left() >= -1.0 && bounds.right() <= size.x + 1.0,
+                    "{bounds:?} at {size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wide_studio_fits_both_feed_aspects_and_keeps_the_inspector_visible() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let (mut app, mut snapshot) = studio_fixture();
+        app.settings.rotation_deg = 270;
+        for size in [vec2(820.0, 740.0), vec2(1920.0, 1080.0)] {
+            let rail = Rect::from_min_max(
+                egui::pos2(size.x - 360.0, 52.0),
+                egui::pos2(size.x, size.y - 32.0),
             );
+            let stage = Rect::from_min_max(
+                egui::pos2(16.0, 68.0),
+                rail.left_bottom() - vec2(16.0, 16.0),
+            );
+            for (width, height) in [(64, 36), (36, 64)] {
+                snapshot.preview = Some(Arc::new(DecodedFrame {
+                    width,
+                    height,
+                    rgba: vec![255; (4 * width * height) as usize],
+                    timestamp_ms: 0,
+                }));
+                let output = render_at(&mut app, &ctx, &snapshot, size);
+                let (_, texture) = app.preview.as_ref().expect("preview was uploaded");
+                let video = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Mesh(mesh) if mesh.texture_id == texture.id() => {
+                            let bounds = mesh.calc_bounds();
+                            assert!(clipped.clip_rect.contains_rect(bounds), "{bounds:?}");
+                            Some(bounds)
+                        }
+                        _ => None,
+                    })
+                    .expect("video was painted");
+                assert!(
+                    stage.contains_rect(video),
+                    "{video:?} extends beyond {stage:?}"
+                );
+                assert!((video.center() - stage.center()).length() < 1.0);
+                assert!(
+                    (video.width() / video.height() - width as f32 / height as f32).abs() < 0.01
+                );
+                assert!(
+                    video.width() > stage.width() - 3.0 || video.height() > stage.height() - 3.0
+                );
+
+                let header_track = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(shape)
+                            if shape.fill == SURFACE
+                                && shape.stroke == LINE
+                                && shape.corner_radius == 6.into()
+                                && shape.rect.bottom() < rail.top() =>
+                        {
+                            Some(shape.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("transport track was painted");
+                assert!(header_track.width() < 110.0 && header_track.right() > size.x - 145.0);
+
+                let mut visible_controls = vec!["Landscape", "Portrait", "Reset", "Optics & phone"];
+                if size.y == 1080.0 {
+                    visible_controls.push("Start in tray");
+                }
+                for name in visible_controls {
+                    assert!(output.shapes.iter().any(|clipped| {
+                        matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == name
+                            && rail.contains_rect(text.visual_bounding_rect())
+                            && clipped.clip_rect.contains_rect(text.visual_bounding_rect()))
+                    }), "{name} is clipped at {size:?}");
+                }
+            }
         }
     }
 }

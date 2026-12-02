@@ -157,10 +157,13 @@ pub enum ButtonStyle {
     Danger,
     Secondary,
     Segment(bool),
+    SegmentAction,
     Pill(bool),
 }
 
 pub fn button(ui: &mut Ui, text: &str, style: ButtonStyle) -> Response {
+    let selected = matches!(style, ButtonStyle::Segment(true) | ButtonStyle::Pill(true));
+    let segment = matches!(style, ButtonStyle::Segment(_) | ButtonStyle::SegmentAction);
     let (font, x_pad, y_pad, radius, fill, hover, text_color, border) = match style {
         ButtonStyle::Primary => (
             FontId::new(14.0, weight()),
@@ -192,7 +195,7 @@ pub fn button(ui: &mut Ui, text: &str, style: ButtonStyle) -> Response {
             INK,
             LINE,
         ),
-        ButtonStyle::Segment(selected) => (
+        ButtonStyle::Segment(_) | ButtonStyle::SegmentAction => (
             FontId::new(
                 12.5,
                 if selected {
@@ -204,9 +207,13 @@ pub fn button(ui: &mut Ui, text: &str, style: ButtonStyle) -> Response {
             10.0,
             5.0,
             6,
-            if selected { RAISED } else { SURFACE },
-            BORDER,
-            if selected { INK } else { MUTED },
+            if selected { PRIMARY } else { SURFACE },
+            if selected { PRIMARY } else { BORDER },
+            match style {
+                ButtonStyle::Segment(true) => WHITE,
+                ButtonStyle::SegmentAction => INK,
+                _ => MUTED,
+            },
             Stroke::NONE,
         ),
         ButtonStyle::Pill(selected) => (
@@ -220,11 +227,13 @@ pub fn button(ui: &mut Ui, text: &str, style: ButtonStyle) -> Response {
             if selected { Stroke::NONE } else { LINE },
         ),
     };
-    let selected = matches!(style, ButtonStyle::Segment(true) | ButtonStyle::Pill(true));
     let enabled = ui.is_enabled();
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.into(), font, if enabled { text_color } else { MUTED });
+    let text_color = if enabled || (segment && selected) {
+        text_color
+    } else {
+        MUTED
+    };
+    let galley = ui.painter().layout_no_wrap(text.into(), font, text_color);
     let size = vec2(galley.size().x + 2.0 * x_pad, galley.size().y + 2.0 * y_pad);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
@@ -240,6 +249,8 @@ pub fn button(ui: &mut Ui, text: &str, style: ButtonStyle) -> Response {
             .animate_bool_with_time(response.id, response.hovered(), 0.16);
         let fill = if enabled {
             fill.lerp_to_gamma(hover, hover_progress)
+        } else if segment {
+            fill
         } else {
             RAISED
         };
@@ -247,17 +258,22 @@ pub fn button(ui: &mut Ui, text: &str, style: ButtonStyle) -> Response {
             .rect(rect, radius, fill, border, StrokeKind::Inside);
         ui.painter()
             .galley(rect.center() - galley.size() / 2.0, galley, INK);
-        focus(ui, &response, radius);
+        focus(
+            ui,
+            &response,
+            radius,
+            if text_color == WHITE { WHITE } else { HOVER },
+        );
     }
     response
 }
 
-pub fn focus(ui: &Ui, response: &Response, radius: u8) {
+pub fn focus(ui: &Ui, response: &Response, radius: u8, color: Color32) {
     if response.has_focus() {
         ui.painter().rect_stroke(
             response.rect,
             radius,
-            Stroke::new(1.0_f32, HOVER),
+            Stroke::new(1.0_f32, color),
             StrokeKind::Inside,
         );
     }
@@ -282,7 +298,7 @@ pub fn toggle(ui: &mut Ui, text: &str, value: &mut bool) -> Response {
             ui.checkbox(value, label(text).color(INK))
         })
         .inner;
-    focus(ui, &response, 6);
+    focus(ui, &response, 6, HOVER);
     response
 }
 
@@ -294,7 +310,7 @@ pub fn track(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
         .inner_margin(3)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.with_layout(Layout::left_to_right(Align::Center), content);
+            content(ui);
         });
 }
 
@@ -308,10 +324,11 @@ pub fn hairline(ui: &mut Ui, rect: Rect, at_bottom: bool) {
 }
 
 pub fn divider(ui: &mut Ui) {
-    ui.add_space(6.0);
+    let gap = (14.0 - ui.spacing().item_spacing.y).max(0.0);
+    ui.add_space(gap);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     hairline(ui, rect, false);
-    ui.add_space(6.0);
+    ui.add_space(gap);
 }
 
 pub fn dot(ui: &mut Ui, color: Color32) {
@@ -337,7 +354,7 @@ pub fn combo(
                 .response
         })
         .inner;
-    focus(ui, &combo, 6);
+    focus(ui, &combo, 6, HOVER);
     combo
 }
 
