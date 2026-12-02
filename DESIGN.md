@@ -97,7 +97,7 @@ The system is strictly product-register and flat by default. Controls are groupe
 This system explicitly rejects **2005 utility windows (DroidCam / dense grey checkbox walls)**, **AI / gamer UI slop** (glowing neon borders, purple gradients, glassmorphism, floating cards inside cards, tracked uppercase eyebrow kickers, fake telemetry badges), and **marketing bloat inside a utility**.
 
 **Key Characteristics:**
-- **Viewfinder-first layout:** Live 16:9 camera preview sits prominently at the top/center with clean 12px framing and zero overlay clutter.
+- **Viewfinder-first layout:** Live 16:9 or 9:16 camera preview sits prominently at the top/center with clean 12px framing and zero overlay clutter.
 - **Restrained warm accent:** Tally Amber (`#c94a00` / `oklch(0.575 0.175 42.0)`) covers at most 10% of the surface — reserved for primary actions, active sliders, and selected toggles.
 - **Strict 3-step product type scale:** Title (`18px`), Body (`14px`), and Label (`12.5px`) in one crisp humanist/system sans family (`Segoe UI` on Windows, `Roboto`/system sans on Android) with tabular numerals for all live telemetry.
 - **Native speed, zero gimmicks:** Fast 60fps preview updates when visible, zero texture uploads when minimized to tray, and instant `#000000` AMOLED Blackout Mode on Android.
@@ -206,3 +206,18 @@ Tactile, calm, and consistent across desktop (`egui`) and Android (native Views)
 - **Don't** use colored side-stripe borders (`border-left` > 1px) on alerts or status banners; use a clean full `1px` border instead.
 - **Don't** nest bordered cards inside bordered cards or over-round panels past `12px` radius.
 - **Don't** tint the dark studio background warm-beige or cool-navy; keep neutral surfaces at `chroma = 0` so camera color framing stays truthful.
+
+
+## Responsive studio
+
+Android stacks the viewfinder above the camera controls in portrait. In landscape the camera controls sit in a scrollable 216 dp rail beside the viewfinder. Settings opens the lens picker, supported focus and exposure controls, zoom, torch, and connection instructions. The IP address remains one tap to copy and the QR code opens on demand. The foreground capture service owns the session while Android recreates the activity and attaches a new preview surface.
+
+Windows keeps the inspector beside the preview from 820 logical pixels wide and below it at narrower widths. The viewfinder toolbar offers Fit, Fill, and fullscreen. F11 toggles fullscreen and Escape exits. Fit shows the full image. Fill crops only the on-screen preview.
+
+## Orientation and webcam output
+
+Camera2 and MediaCodec produce the sensor-oriented H.264 stream. Android uses its current display rotation for the local viewfinder. The phone also reports an optional output rotation based on the active lens and the display rotation captured at camera start. Windows Auto uses that suggestion when available. Manual orientation and rotation override it. Desktop rotation, mirror, and flip run on the decoded frame before it reaches either the preview or webcam.
+
+UnityCapture passes frame dimensions through shared memory. Its advertised DirectShow modes are landscape and the consuming app chooses its own format and frame rate. Select a 16:9 mode for the compatibility canvas to preserve proportions. The stock driver can stretch to other aspect ratios. FeatherCam defaults to placing a rotated portrait image inside a landscape canvas with black bars. Enable native portrait only when the consumer can request the matching dimensions. Portrait passthrough disables driver resizing so an incompatible format produces a driver mismatch instead of a stretched image.
+
+[UnityCapture source pinned by the installer](https://github.com/schellingb/UnityCapture/blob/3ed54c325e0ad71afcf4f246c07e5e17b3d7f2d2/Source/UnityCaptureFilter.cpp)

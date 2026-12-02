@@ -14,7 +14,7 @@ FeatherCam turns an Android phone into a lightweight, true-HD, watermark-free Wi
 
 - Opening the app drops you straight into your live viewfinder and essential camera controls with zero clutter.
 - Connecting over USB or Wi-Fi, switching lenses (front, back wide, ultrawide, telephoto), locking focus/exposure, and toggling phone AMOLED Blackout Mode take a single confident click.
-- The tool stays lightweight (~15–35 MB RAM idle), disappears cleanly into the Windows system tray during recording, and recovers automatically from cable bumps or Wi-Fi drops without breaking downstream recording apps.
+- The app keeps idle resource use low, disappears cleanly into the Windows system tray during recording, and recovers automatically from cable bumps or Wi-Fi drops without breaking downstream recording apps.
 
 ## Brand Personality
 
@@ -41,3 +41,10 @@ FeatherCam turns an Android phone into a lightweight, true-HD, watermark-free Wi
 - **Contrast:** WCAG AA minimum (`>= 4.5:1` for body and muted labels, `>= 7:1` for primary text, `>= 4.5:1` white text on saturated primary/danger fills).
 - **Typography:** Sentence-case UI labels, tabular numbers (`tabular-nums`) for all live FPS/latency/bitrate/EV/zoom readouts so values never jitter, and no microscopic `< 12px` labels.
 - **Interaction & motion:** Full keyboard navigation and visible focus rings on desktop; brisk state-only transitions (`150–200ms` ease-out) with zero decorative or idle looping motion; semantic status communicated via label + icon/shape, never color alone.
+
+
+## Portrait recording
+
+A creator can choose landscape or portrait on Windows, rotate the shot in quarter turns, and mirror or flip it. Auto holds the phone's startup orientation so moving the phone during a take does not change the output dimensions. The default webcam mode fits portrait into a landscape frame for typical call and recording apps. Native portrait requires a consumer that accepts custom DirectShow dimensions.
+
+Acceptance includes matching portrait and landscape preview geometry, stable standby dimensions during reconnect, and readings from the live receiver for FPS, bitrate, and estimated latency.

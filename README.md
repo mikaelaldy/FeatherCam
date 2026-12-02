@@ -18,6 +18,10 @@
 
 FeatherCam turns an Android phone into a DirectShow webcam on Windows 10 and 11. Choose **FeatherCam** as your camera in OBS Studio, Zoom, Discord, Chrome, or Edge.
 
+![FeatherCam Windows studio displaying a 720 by 1280 portrait test feed](docs/screenshots/windows-portrait.png)
+
+The image shows a running Windows build connected to the local mock sender. See [before and after screenshots and test results](docs/VALIDATION.md).
+
 ## What's new in v0.2.0
 
 - Windows Media Foundation provides hardware H.264 decoding on standard Windows 10 and 11 without an FFmpeg install. FeatherCam falls back to FFmpeg when Media Foundation is unavailable, including stripped Windows LTSC and N installations with missing media components.
@@ -32,6 +36,7 @@ FeatherCam turns an Android phone into a DirectShow webcam on Windows 10 and 11.
 - **Remote camera controls from Windows:** Switch between front, back wide, ultrawide, and telephoto lenses; lock focus (AF) and exposure (AE); adjust EV bias, optical/digital zoom, torch, mirror, flip, and 90°/180°/270° rotation.
 - **AMOLED Blackout Mode:** One click (from either the phone or Windows) switches the phone screen to `#000000`, drops backlight to 1%, and detaches the local preview surface to prevent overheating during long recordings.
 - **Recording-safe reconnect:** Unplugging the cable or hitting a Wi-Fi blip switches the virtual camera smoothly to a 30 fps standby card and reconnects automatically without crashing or dropping the webcam in OBS or Zoom.
+- **Portrait framing:** Rotate the Windows preview and webcam together. The default webcam mode fits portrait into a landscape frame. Matching custom DirectShow formats can use portrait passthrough. See [portrait setup](docs/GETTING-STARTED.md#record-a-portrait-shot).
 - **System tray background mode:** Close the desktop window to hide it to the Windows tray while streaming continues with zero UI texture overhead.
 
 ## Quick Start (5 Minutes)
@@ -117,7 +122,7 @@ Start the local H.264 test stream in one terminal:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\mock_sender.ps1
 ```
-Then run `feathercam.exe`, switch to **Wi-Fi**, enter `127.0.0.1:47470`, and click **Connect**.
+Then run `feathercam.exe`, switch to **Wi-Fi**, enter `127.0.0.1:47470`, and click **Connect**. Start the mock with `-Width 720 -Height 1280` for a portrait H.264 source, `-OutputRotation 90` to exercise Auto rotation on a landscape source, or `-DisconnectAfterSeconds 8` for a one-time connection drop. Use the Windows format controls to test a format change during streaming.
 
 ### Android (`android/`)
 ```powershell

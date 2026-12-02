@@ -116,6 +116,14 @@ With the driver installed and FeatherCam running, you can select the webcam befo
 
 ---
 
+### Record a portrait shot
+
+1. Use the **Landscape** or **Portrait** control in the Windows inspector to choose an output shape. Use **Rotate**, **Mirror H**, and **Flip V** to orient the image.
+2. Choose **Auto** to use the phone orientation at camera start. Turning the phone afterward changes the Android viewfinder orientation while the Windows output keeps its shape. Stop and restart the phone camera to recapture its orientation.
+3. Leave **Request native portrait webcam** off for a landscape webcam frame with black bars around the portrait image. Select a 16:9 camera format in the receiving app to keep those proportions. For native portrait, enable it and configure the receiving app for **720 × 1280** or **1080 × 1920**, depending on the selected preset. If the app shows a UnityCapture mismatch pattern, turn the option off or reopen the camera in a consumer that supports the matching size.
+
+**Fit** and **Fill** in the Windows toolbar affect the preview only. For a full-height vertical composition in an app that accepts only a landscape webcam format, crop the side bars in that app.
+
 ## 6. Troubleshooting
 
 | Symptom | Cause & Fix |

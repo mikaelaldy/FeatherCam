@@ -29,6 +29,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\mock_sender.ps1
 ```
 Then launch `feathercam.exe`, pick **Wi-Fi**, enter `127.0.0.1:47470`, and click **Connect**.
 
+For portrait decoder coverage, start the mock with `-Width 720 -Height 1280 -Fps 30`. To exercise the phone orientation hint and a network interruption, start a landscape mock with `-Width 1280 -Height 720 -OutputRotation 90 -DisconnectAfterSeconds 8`, then choose **Auto** in the desktop inspector. Change the format preset during a separate run to exercise decoder reconfiguration.
+
+Use the same Windows preset and DirectShow size when comparing runs. Check preview dimensions, proportions, standby frames, and reconnect before testing native portrait with a consumer that can request an exact custom size.
+
 ### Android Companion App (`android/`)
 - JDK 17 (`temurin17-jdk` or equivalent)
 - Android SDK 34 (`platform-tools`, `build-tools;34.0.0`, `platforms;android-34`)
