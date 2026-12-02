@@ -21,7 +21,7 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(ctx: &egui::Context) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(ctx: &egui::Context, hwnd: isize) -> Result<Self, Box<dyn std::error::Error>> {
         let menu = Menu::new();
         let show = MenuItem::with_id("show", "Show window", true, None);
         let switch_lens = MenuItem::with_id("lens", "Switch front/back", false, None);
@@ -52,6 +52,7 @@ impl Tray {
                 _ => return,
             };
             if actions.send(action).is_ok() {
+                crate::wake_studio(hwnd, matches!(action, Action::Show | Action::Quit));
                 ctx.request_repaint();
             }
         }));

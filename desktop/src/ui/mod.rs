@@ -2,6 +2,7 @@ mod controls;
 mod driver;
 mod settings;
 mod tray;
+mod updates;
 mod widgets;
 
 use controls::Controls;
@@ -43,6 +44,7 @@ pub fn window_icon() -> egui::IconData {
 pub struct Studio {
     receiver: Receiver,
     tray: Option<Tray>,
+    updates: updates::Updates,
     show_requested: Arc<AtomicBool>,
     hidden: bool,
     quitting: bool,
@@ -64,11 +66,11 @@ pub struct Studio {
 }
 
 impl Studio {
-    pub fn new(ctx: &egui::Context, show_requested: Arc<AtomicBool>) -> Self {
+    pub fn new(ctx: &egui::Context, show_requested: Arc<AtomicBool>, hwnd: isize) -> Self {
         let path = Config::path();
         let settings = path.as_deref().map(Config::load).unwrap_or_default();
         widgets::install(ctx);
-        let tray = Tray::new(ctx)
+        let tray = Tray::new(ctx, hwnd)
             .map_err(|error| eprintln!("FeatherCam tray is unavailable: {error}"))
             .ok();
         let hidden = settings.start_minimized && tray.is_some();
@@ -93,6 +95,7 @@ impl Studio {
         Self {
             receiver,
             tray,
+            updates: Default::default(),
             show_requested,
             hidden,
             quitting: false,
@@ -157,18 +160,14 @@ impl Studio {
         if self.tray.is_none() {
             return true;
         }
-        let (close, minimized) = ctx.input(|input| {
-            (
-                input.viewport().close_requested(),
-                input.viewport().minimized == Some(true),
-            )
-        });
-        if close {
+        let close = ctx.input(|input| input.viewport().close_requested());
+        let keep_session = snapshot.telemetry.connection_state != ConnectionState::Disconnected;
+        if close && (keep_session || self.settings.start_minimized) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        }
-        if !shown && (close || minimized) && !self.hidden {
-            self.hidden = true;
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            if !shown && !self.hidden {
+                self.hidden = true;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
         }
         !self.hidden
     }
@@ -316,7 +315,17 @@ impl Studio {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(title("FeatherCam"));
+                    ui.menu_button(title("FeatherCam"), |ui| {
+                        if ui.button("Check for updates").clicked() {
+                            self.updates.check(ctx);
+                            ui.close();
+                        }
+                        if ui.button("Quit FeatherCam").clicked() {
+                            self.quitting = true;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                            ui.close();
+                        }
+                    });
                     dot(ui, signal(&snapshot.telemetry));
                     if ui.available_width() >= 400.0 {
                         ui.label(label(connection_label(snapshot.telemetry.connection_state)));
@@ -771,6 +780,7 @@ impl Studio {
             return;
         }
         self.header(ctx, snapshot);
+        self.updates.show(ctx);
         Self::footer(ctx, &snapshot.telemetry, self.settings.transport_mode);
         if ctx.screen_rect().width() >= 820.0 {
             if self.inspector_visible {
@@ -948,6 +958,7 @@ mod tests {
         let app = Studio {
             receiver: Receiver::start(None, true),
             tray: None,
+            updates: Default::default(),
             show_requested: Arc::default(),
             hidden: false,
             quitting: false,

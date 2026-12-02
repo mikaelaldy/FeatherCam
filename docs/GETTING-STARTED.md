@@ -97,7 +97,9 @@ USB mode routes traffic over `adb forward` (`127.0.0.1:47470`), eliminating Wi-F
 
 ### Reuse your settings
 
-FeatherCam saves your desktop settings to `%APPDATA%\FeatherCam\config.json`. Enable **Auto-connect** to reconnect to the last connection when you launch FeatherCam. Enable **Start in tray** to launch with the main window hidden. Click the tray icon to bring the window back.
+FeatherCam saves your desktop settings to `%APPDATA%\FeatherCam\config.json`. Enable **Auto-connect** to reconnect to the last connection when you launch FeatherCam. Enable **Start in tray** to launch with the main window hidden. Choose **Show window** from the tray menu or launch FeatherCam again. Minimize keeps the studio on the taskbar. Closing an active session keeps it running in the tray. To exit completely, choose **FeatherCam > Quit FeatherCam**.
+
+Choose **FeatherCam > Check for updates** to compare the desktop version with the latest published GitHub release. When an update is available, **View update** opens its release page.
 
 ---
 

@@ -53,6 +53,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Name: "{autoprograms}\FeatherCam"; Filename: "{app}\feathercam.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\FeatherCam"; Filename: "{app}\feathercam.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
+Name: "{autoprograms}\Uninstall FeatherCam"; Filename: "{uninstallexe}"
+
 [Run]
 Filename: "{#WindowsPowerShell}"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\driver\install.ps1"" -Quiet -Offline"; Tasks: registerdriver; Flags: 64bit runhidden waituntilterminated logoutput; StatusMsg: "Registering FeatherCam virtual webcam driver..."; AfterInstall: VerifyDriverRegistration
 Filename: "{app}\feathercam.exe"; WorkingDir: "{app}"; Description: "Launch FeatherCam"; Flags: nowait postinstall skipifsilent runasoriginaluser

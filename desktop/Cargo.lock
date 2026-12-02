@@ -1008,6 +1008,7 @@ version = "0.2.0"
 dependencies = [
  "eframe",
  "mdns-sd",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

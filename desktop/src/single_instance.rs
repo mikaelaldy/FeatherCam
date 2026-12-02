@@ -63,7 +63,11 @@ impl SingleInstance {
         }))
     }
 
-    pub fn watch_for_show_requests(&mut self, ctx: egui::Context) -> io::Result<Arc<AtomicBool>> {
+    pub fn watch_for_show_requests(
+        &mut self,
+        ctx: egui::Context,
+        hwnd: isize,
+    ) -> io::Result<Arc<AtomicBool>> {
         let stop_event = owned_handle(unsafe { CreateEventW(null(), 1, 0, null()) })?;
         let stop = stop_event.try_clone()?;
         let show = self.show_event.try_clone()?;
@@ -78,6 +82,7 @@ impl SingleInstance {
                 } == WAIT_OBJECT_0 + 1
                 {
                     pending.store(true, Ordering::Relaxed);
+                    crate::wake_studio(hwnd, true);
                     ctx.request_repaint();
                 }
             })?;
