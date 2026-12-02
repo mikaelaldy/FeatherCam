@@ -72,17 +72,24 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run JVM unit tests, lint, and debug APK build
+      - name: Run JVM unit tests, lint, and Android builds
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug assembleDebug
+          ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
 
-      - name: Verify APK size stays under 3 MB
+      - name: Verify debug APK size stays under 3 MB
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
           SIZE=$(stat -c%s "$APK")
           echo "APK size: $SIZE bytes"
           test "$SIZE" -lt 3145728
+
+      - name: Verify release APK size stays under 2 MB
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+          SIZE=$(stat -c%s "$APK")
+          echo "Release APK size: $SIZE bytes"
+          test "$SIZE" -lt 2000000
 
   scripts:
     name: PowerShell Scripts Syntax Check

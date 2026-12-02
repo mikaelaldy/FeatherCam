@@ -1,13 +1,16 @@
 # Getting Started with FeatherCam
 
-This step-by-step guide walks through installing FeatherCam on Windows and Android, connecting over Wi-Fi or USB, configuring OBS / Zoom / browsers, and fixing common issues.
+This guide covers FeatherCam v0.2.0 on Windows 10 or 11 and Android 8.0 or later.
 
 ---
 
 ## 1. One-Time Windows Setup
 
-### Install `ffmpeg` (Required)
-FeatherCam uses `ffmpeg` for hardware-accelerated H.264 decoding (D3D11VA, with automatic CPU fallback).
+Download `FeatherCam-windows-x64.zip` from [GitHub Releases](https://github.com/mikaelaldy/FeatherCam/releases) and extract it before opening `feathercam.exe`.
+
+### FFmpeg fallback
+
+FeatherCam uses Windows Media Foundation for hardware H.264 decoding on standard Windows 10 and 11. If Media Foundation is unavailable, FeatherCam automatically tries FFmpeg. On stripped Windows LTSC and N installations that lack media components, install `ffmpeg` on your `PATH`.
 
 Using [Scoop](https://scoop.sh/):
 ```powershell
@@ -19,23 +22,22 @@ winget install Gyan.FFmpeg
 ```
 Verify it is available by opening a fresh terminal and running `ffmpeg -version`.
 
-### Install `adb` (Optional — for USB Cable Mode)
-If you plan to connect over a USB cable (lowest latency + keeps your phone charged), install Android Platform Tools (`adb`):
+### Install `adb` for USB mode
+
+For USB streaming, install Android Platform Tools (`adb`). Wi-Fi streaming requires no `adb` setup.
 ```powershell
 scoop install adb
 ```
-*(You can skip `adb` if you only plan to use Wi-Fi.)*
 
 ### Register the Virtual Webcam Driver
-FeatherCam outputs video through the open-source `UnityCaptureFilter64.dll` DirectShow filter so every Windows app sees it as a standard camera (**Unity Video Capture**).
 
-1. Right-click the Start button and open **Windows PowerShell (Admin)** or **Terminal (Admin)**.
-2. Run:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File "path\to\FeatherCam\driver\install.ps1"
-   ```
-3. You should see confirmation that the x64 filter CLSID `{5C2CD55C-92AD-4999-8666-912BD3E70010}` is registered.
-4. **Important:** If Chrome, Edge, Discord, or OBS were already running, restart them once so they pick up the newly registered webcam.
+Open `feathercam.exe`, click **Install driver**, and approve the Windows prompt. The installer registers the virtual webcam as **FeatherCam**. Restart OBS, Zoom, Discord, or your browser if it was open during installation.
+
+You can also run the bundled installer from an Administrator PowerShell in the FeatherCam folder.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\driver\install.ps1
+```
 
 To unregister the virtual webcam at any time, run `driver\uninstall.ps1` in an Administrator PowerShell window.
 
@@ -43,18 +45,21 @@ To unregister the virtual webcam at any time, run `driver\uninstall.ps1` in an A
 
 ## 2. Install FeatherCam on Android
 
-FeatherCam requires **Android 8.0 (API 26)** or newer.
+Download `FeatherCam-android.apk` from [GitHub Releases](https://github.com/mikaelaldy/FeatherCam/releases). The R8-minified release APK requires **Android 8.0 (API 26)** or newer.
 
 ### Option A: Sideload over USB (`adb`)
 ```powershell
-adb install -r path\to\FeatherCam.apk
+adb install -r .\FeatherCam-android.apk
 ```
 
 ### Option B: Install directly on your phone
-1. Copy `FeatherCam.apk` to your phone (via USB file transfer, Google Drive, or local download).
-2. Tap the `.apk` file in your phone's Files app.
-3. If prompted, enable **Install unknown apps** for that app and tap **Install**. *(If Google Play Protect mentions an unrecognized developer because the APK is self-built, tap **More details → Install anyway**.)*
-4. Open **FeatherCam** and tap **Start camera**, then grant **Camera** permission (and **Notifications** on Android 13+ so the foreground streaming status appears cleanly).
+1. Download the APK on your phone or transfer it from your PC.
+2. Open `FeatherCam-android.apk` in the Files app.
+3. If prompted, enable **Install unknown apps** for Files and tap **Install**.
+
+Open **FeatherCam**, tap **Start camera**, and grant **Camera** permission. On Android 13 or later, allow notifications to see the streaming status.
+
+If Android rejects an update because it was signed with a different key, uninstall the old build before installing the release APK.
 
 ---
 
@@ -86,17 +91,21 @@ USB mode routes traffic over `adb forward` (`127.0.0.1:47470`), eliminating Wi-F
 ### Start USB Streaming
 1. Open **FeatherCam** on your phone and tap **Start camera**.
 2. Open **FeatherCam** on Windows, select **USB**, and pick your device (click **Refresh** if you just plugged it in).
-3. Click **Connect** — FeatherCam runs `adb forward` automatically and begins streaming.
+3. Click **Connect**. FeatherCam runs `adb forward` automatically and begins streaming.
+
+### Reuse your settings
+
+FeatherCam saves your desktop settings to `%APPDATA%\FeatherCam\config.json`. Enable **Auto-connect** to reconnect to the last connection when you launch FeatherCam. Enable **Start in tray** to launch with the main window hidden. Click the tray icon to bring the window back.
 
 ---
 
 ## 5. Use FeatherCam in OBS, Zoom, Discord, and Browsers
 
-Once FeatherCam is running on Windows, **Unity Video Capture** is immediately available across Windows apps — even before your phone connects (it outputs a clean dark standby card so apps never crash or lose the camera handle).
+With the driver installed and FeatherCam running, you can select the webcam before your phone connects. It shows a standby card until video arrives.
 
-- **OBS Studio:** Sources → `+` → **Video Capture Device** → choose **Unity Video Capture**.
-- **Zoom / Discord / Teams:** Settings → Video → Camera → **Unity Video Capture**.
-- **Chrome / Edge:** Visit `webcamtests.com` or any web meeting app and choose **Unity Video Capture**.
+- In **OBS Studio**, open Sources → `+` → **Video Capture Device** and choose **FeatherCam**.
+- In **Zoom**, **Discord**, or **Teams**, choose **FeatherCam** in your video settings.
+- In **Chrome** or **Edge**, choose **FeatherCam** in the site's camera settings.
 
 ### Framing & Thermal Tips
 - **Phone mounted vertically vs. horizontally:** Mount your phone horizontally for native 16:9 widescreen, or mount vertically and use **Rotate 90°** + **Mirror H** right inside the desktop **Framing** bar.
@@ -109,7 +118,7 @@ Once FeatherCam is running on Windows, **Unity Video Capture** is immediately av
 
 | Symptom | Cause & Fix |
 | :--- | :--- |
-| **"Unity Video Capture" does not appear in Chrome/Edge/OBS** | Run `driver\install.ps1` as **Administrator**, then restart open browsers or OBS once. |
+| **FeatherCam does not appear in the camera list** | Click **Install driver** or run `driver\install.ps1` as Administrator, then reopen your video app. |
 | **Desktop banner says `ffmpeg` not found** | Install `ffmpeg` (`scoop install ffmpeg`) and restart FeatherCam so it picks up the updated `PATH`. |
 | **USB device list is empty** | Verify `adb devices` shows your phone as `device` (not `unauthorized`). Unlock your phone and accept the USB debugging dialog, and make sure you are using a data cable (not charge-only). |
 | **Wi-Fi cannot connect** | Confirm both phone and laptop are on the same Wi-Fi network (not Guest isolation), and allow `feathercam.exe` through Windows Defender Firewall for Private networks. |

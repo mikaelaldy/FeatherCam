@@ -57,12 +57,26 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Android APK
+      - name: Build Android release APK
         working-directory: android
+        shell: bash
+        env:
+          FEATHERCAM_KEYSTORE_BASE64: ${{ secrets.FEATHERCAM_KEYSTORE_BASE64 }}
+          FEATHERCAM_KEYSTORE_PASSWORD: ${{ secrets.FEATHERCAM_KEYSTORE_PASSWORD }}
+          FEATHERCAM_KEY_ALIAS: ${{ secrets.FEATHERCAM_KEY_ALIAS }}
+          FEATHERCAM_KEY_PASSWORD: ${{ secrets.FEATHERCAM_KEY_PASSWORD }}
         run: |
+          if [[ -n "$FEATHERCAM_KEYSTORE_BASE64" && -n "$FEATHERCAM_KEYSTORE_PASSWORD" &&
+                -n "$FEATHERCAM_KEY_ALIAS" && -n "$FEATHERCAM_KEY_PASSWORD" ]]; then
+            FEATHERCAM_KEYSTORE_PATH=$(mktemp "$RUNNER_TEMP/feathercam-keystore.XXXXXX")
+            export FEATHERCAM_KEYSTORE_PATH
+            trap 'rm -f "$FEATHERCAM_KEYSTORE_PATH"' EXIT
+            printf '%s' "$FEATHERCAM_KEYSTORE_BASE64" | base64 --decode > "$FEATHERCAM_KEYSTORE_PATH"
+          fi
+          unset FEATHERCAM_KEYSTORE_BASE64
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ../FeatherCam-android.apk
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../FeatherCam-android.apk
 
       - uses: actions/upload-artifact@v4
         with:

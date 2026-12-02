@@ -16,12 +16,18 @@
 
 ---
 
-FeatherCam turns an Android phone into a standard DirectShow webcam on Windows 10 and 11 (visible in OBS Studio, Zoom, Discord, Chrome, Edge, and any app that reads a webcam). It avoids Electron bloat, watermarks, subscription paywalls, and oversized mobile SDKs.
+FeatherCam turns an Android phone into a DirectShow webcam on Windows 10 and 11. Choose **FeatherCam** as your camera in OBS Studio, Zoom, Discord, Chrome, or Edge.
+
+## What's new in v0.2.0
+
+- Windows Media Foundation provides hardware H.264 decoding on standard Windows 10 and 11 without an FFmpeg install. FeatherCam falls back to FFmpeg when Media Foundation is unavailable, including stripped Windows LTSC and N installations with missing media components.
+- Click **Install driver** inside FeatherCam to register the webcam under the name **FeatherCam**.
+- FeatherCam saves your settings to `%APPDATA%\FeatherCam\config.json`. Turn on **Auto-connect** to reuse your last connection and **Start in tray** to launch without opening the main window.
 
 ## Highlights
 
-- **Small footprint:** Native Rust desktop app (`egui`/`eframe`, single executable) paired with a pure Kotlin Android APK under **1 MB** using Android's built-in `Camera2` and `MediaCodec` APIs directly.
-- **True HD, zero watermark:** Hardware H.264 encoding on Android (`1080p` or `720p`, `30` or `60 fps`, `2–12 Mbps`) and `ffmpeg` D3D11VA hardware decoding on Windows with automatic CPU fallback.
+- **Small footprint:** Native Rust desktop app and an R8-minified Kotlin Android APK that uses `Camera2` and `MediaCodec`.
+- **HD video without a watermark:** Hardware H.264 encoding on Android at `1080p` or `720p`, `30` or `60 fps`, and `2–12 Mbps`.
 - **USB cable or Wi-Fi:** Use USB (`adb forward`, zero Wi-Fi jitter while charging your phone) or local Wi-Fi (`_feathercam._tcp` mDNS auto-discovery, manual IP, or QR code) over one shared 9-byte framed TCP protocol.
 - **Remote camera controls from Windows:** Switch between front, back wide, ultrawide, and telephoto lenses; lock focus (AF) and exposure (AE); adjust EV bias, optical/digital zoom, torch, mirror, flip, and 90°/180°/270° rotation.
 - **AMOLED Blackout Mode:** One click (from either the phone or Windows) switches the phone screen to `#000000`, drops backlight to 1%, and detaches the local preview surface to prevent overheating during long recordings.
@@ -33,41 +39,37 @@ FeatherCam turns an Android phone into a standard DirectShow webcam on Windows 1
 > Need a full walkthrough with USB Debugging steps, OBS/Zoom tips, and troubleshooting? Read **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)**.
 
 ### 1. Prerequisites on Windows
-- **`ffmpeg`** in `PATH` (for hardware/CPU H.264 decode):
-  ```powershell
-  scoop install ffmpeg
-  ```
-- **`adb`** in `PATH` *(optional, only needed for USB cable mode)*:
-  ```powershell
-  scoop install adb
-  ```
+
+Download and extract `FeatherCam-windows-x64.zip` from [GitHub Releases](https://github.com/mikaelaldy/FeatherCam/releases). For USB streaming, install `adb` with `scoop install adb`. For Windows builds without Media Foundation, install the FFmpeg fallback with `scoop install ffmpeg`.
 
 ### 2. Register the Virtual Webcam Driver (One-Time)
-Open **PowerShell as Administrator** inside the FeatherCam folder and run:
+
+Open `feathercam.exe`, click **Install driver**, and approve the Windows prompt. You can also run the bundled installer from an Administrator PowerShell in the FeatherCam folder.
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\driver\install.ps1
 ```
-This downloads and verifies the MIT-licensed 64-bit `UnityCaptureFilter64.dll` and registers **Unity Video Capture** as a DirectShow webcam. Restart Chrome or Edge once if they were already open.
 
-*(To remove the driver cleanly later, run `.\driver\uninstall.ps1` as Administrator.)*
+Restart any apps that were open during installation so they pick up **FeatherCam**. To remove the driver, run `.\driver\uninstall.ps1` as Administrator.
 
 ### 3. Install the Android App
-Download or build `app-debug.apk` (under 1 MB) and install it on your Android 8.0+ phone:
+
+Download `FeatherCam-android.apk` from [GitHub Releases](https://github.com/mikaelaldy/FeatherCam/releases). Transfer the R8-minified release APK to your Android 8.0+ phone and tap it to install, or use `adb` with USB debugging enabled.
+
 ```powershell
-adb install -r .\android\app\build\outputs\apk\debug\app-debug.apk
+adb install -r .\FeatherCam-android.apk
 ```
-*(Or transfer the APK to your phone and tap it to install.)*
 
 ### 4. Connect and Stream
 1. Open **FeatherCam** on your phone and tap **Start camera**.
 2. Launch **FeatherCam** on Windows (`feathercam.exe`).
 3. Choose **USB** (with USB Debugging enabled) or **Wi-Fi** (pick your phone from the discovered list or enter its `IP:47470`), then click **Connect**.
-4. In OBS Studio, Zoom, Discord, or Chrome (`webcamtests.com`), select **Unity Video Capture**.
+4. In OBS Studio, Zoom, Discord, or your browser, select **FeatherCam**.
 
 ## Architecture
 
 ```text
-[Android Phone — Native Kotlin APK (< 1 MB)]
+[Android Phone — R8-Minified Kotlin APK]
   Camera2 (Front / Back Wide / Ultrawide / Telephoto)
      │  zero-copy GPU Surface
      ▼
@@ -82,9 +84,9 @@ adb install -r .\android\app\build\outputs\apk\debug\app-debug.apk
   Transport Manager (auto-reconnect, heartbeat, anti-latency frame dropper)
      │
      ▼
-  FfmpegDecoder (D3D11VA hardware H.264 decode, automatic CPU fallback)
+  H.264 Decoder (Windows Media Foundation hardware decoding, FFmpeg fallback)
      │
-     ├──► UnityCaptureSink (Named Shared Memory → DirectShow Virtual Webcam)
+     ├──► UnityCaptureSink (Named Shared Memory → FeatherCam DirectShow Webcam)
      └──► egui / eframe Studio UI + Windows System Tray
 ```
 
@@ -106,7 +108,7 @@ FeatherCam uses a lightweight CLI toolchain on Windows (no Visual Studio or Andr
 
 ### Desktop (`desktop/`)
 ```powershell
-scoop install mingw rustup-gnu ffmpeg adb
+scoop install mingw rustup-gnu ffmpeg adb # FFmpeg is used by decoder tests
 rustup default stable-x86_64-pc-windows-gnu
 
 cd desktop
@@ -129,9 +131,11 @@ scoop install temurin17-jdk android-clt
 sdkmanager "platform-tools" "build-tools;34.0.0" "platforms;android-34"
 
 cd android
-.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
-# Output: android\app\build\outputs\apk\debug\app-debug.apk
+.\gradlew.bat --no-daemon testDebugUnitTest lintDebug assembleRelease
+# Output: app\build\outputs\apk\release\app-release.apk
 ```
+
+The build uses your local debug key unless you supply all four signing variables (`FEATHERCAM_KEYSTORE_PATH`, `FEATHERCAM_KEYSTORE_PASSWORD`, `FEATHERCAM_KEY_ALIAS`, and `FEATHERCAM_KEY_PASSWORD`). For GitHub Actions, store the base64-encoded keystore as `FEATHERCAM_KEYSTORE_BASE64` and add the other three values as secrets. Use the same signing key across releases so users can update in place. A fresh runner can generate a different debug key on each build.
 
 ## Contributing
 

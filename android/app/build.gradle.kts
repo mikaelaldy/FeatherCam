@@ -3,6 +3,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseKeystorePath = providers.environmentVariable("FEATHERCAM_KEYSTORE_PATH").orNull
+val releaseKeystorePassword = providers.environmentVariable("FEATHERCAM_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("FEATHERCAM_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("FEATHERCAM_KEY_PASSWORD").orNull
+val hasReleaseSigning = listOf(
+    releaseKeystorePath, releaseKeystorePassword, releaseKeyAlias, releaseKeyPassword,
+).all { !it.isNullOrBlank() }
+
 android {
     namespace = "com.feathercam"
     compileSdk = 34
@@ -11,8 +19,8 @@ android {
         applicationId = "com.feathercam"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     compileOptions {
@@ -23,9 +31,22 @@ android {
         jvmTarget = "17"
     }
 
+    val releaseSigning = if (hasReleaseSigning) {
+        signingConfigs.create("release") {
+            storeFile = file(requireNotNull(releaseKeystorePath))
+            storePassword = releaseKeystorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    } else {
+        signingConfigs.getByName("debug")
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = releaseSigning
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
