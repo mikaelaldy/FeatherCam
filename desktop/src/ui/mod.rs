@@ -21,10 +21,11 @@ use tray::{Action, Tray};
 use widgets::*;
 
 pub fn window_icon() -> egui::IconData {
+    let rgba: &[u8; 64 * 64 * 4] = include_bytes!("../../assets/icon-64.rgba");
     egui::IconData {
-        rgba: tray::icon_pixels(),
-        width: 32,
-        height: 32,
+        rgba: rgba.to_vec(),
+        width: 64,
+        height: 64,
     }
 }
 

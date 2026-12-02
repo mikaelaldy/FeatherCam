@@ -1,4 +1,3 @@
-use super::widgets::{PRIMARY, RAISED};
 use eframe::egui;
 use std::sync::mpsc::{self, Receiver};
 use tray_icon::{
@@ -35,11 +34,12 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &quit,
         ])?;
+        let rgba: &[u8; 32 * 32 * 4] = include_bytes!("../../assets/icon-32.rgba");
         let icon = TrayIconBuilder::new()
             .with_tooltip("FeatherCam")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(true)
-            .with_icon(Icon::from_rgba(icon_pixels(), 32, 32)?)
+            .with_icon(Icon::from_rgba(rgba.to_vec(), 32, 32)?)
             .build()?;
         let (actions, events) = mpsc::channel();
         let ctx = ctx.clone();
@@ -75,38 +75,4 @@ impl Tray {
             self.blackout.set_enabled(can_blackout);
         }
     }
-}
-
-pub(super) fn icon_pixels() -> Vec<u8> {
-    let dark = RAISED.to_array();
-    let amber = PRIMARY.to_array();
-    let mut pixels = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32 {
-        for x in 0..32 {
-            let mut covered = 0;
-            let mut warm = 0;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let dx = (x as f32 + (sx as f32 + 0.5) / 4.0 - 16.0).abs();
-                    let dy = (y as f32 + (sy as f32 + 0.5) / 4.0 - 16.0).abs();
-                    if (dx - 8.0).max(0.0).powi(2) + (dy - 8.0).max(0.0).powi(2) <= 36.0 {
-                        covered += 1;
-                        if dx * dx + dy * dy <= 56.25 {
-                            warm += 1;
-                        }
-                    }
-                }
-            }
-            for i in 0..3 {
-                pixels.push(if covered == 0 {
-                    0
-                } else {
-                    ((u16::from(dark[i]) * (covered - warm) + u16::from(amber[i]) * warm) / covered)
-                        as u8
-                });
-            }
-            pixels.push((covered * 255 / 16) as u8);
-        }
-    }
-    pixels
 }
