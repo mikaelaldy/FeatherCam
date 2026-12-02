@@ -36,9 +36,13 @@ fn replays_codec_config_and_keyframe_after_early_hardware_exit() {
     let units = access_units(&encoded);
     push_first_unit(&mut decoder, units[0]);
     // FFmpeg's Annex-B parser holds the first picture until it sees the next access unit.
-    let process = decoder.process.as_mut().unwrap();
-    let _ = process.child.kill();
-    process.child.wait().unwrap();
+    // On machines with a working D3D11VA GPU, force an early hardware exit; on headless VMs
+    // without D3D11VA, push_first_unit may already have triggered the real fallback to CPU.
+    if decoder.backend() == DecoderBackend::D3d11va {
+        let process = decoder.process.as_mut().unwrap();
+        let _ = process.child.kill();
+        process.child.wait().unwrap();
+    }
     assert!(
         decoder
             .recv_frame_timeout(Duration::from_millis(250))
