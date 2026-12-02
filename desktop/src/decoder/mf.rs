@@ -413,11 +413,34 @@ impl Layout {
         let mut rgba = vec![0; crop.width * crop.height * 4];
         for (y, pixels) in (crop.y..crop.y + crop.height).zip(rgba.chunks_exact_mut(crop.width * 4))
         {
-            let y_row = &data[y * stride..][..end_x];
-            let uv_row = &data[uv_start + y / 2 * stride..][..end_x.next_multiple_of(2)];
-            for (x, pixel) in (crop.x..end_x).zip(pixels.chunks_exact_mut(4)) {
-                let uv = x & !1;
-                pixel.copy_from_slice(&self.matrix.rgba(y_row[x], uv_row[uv], uv_row[uv + 1]));
+            let mut y_row = &data[y * stride..][crop.x..end_x];
+            let mut uv_row =
+                &data[uv_start + y / 2 * stride..][(crop.x & !1)..end_x.next_multiple_of(2)];
+            let (mut pixels, _) = pixels.as_chunks_mut::<4>();
+
+            // An odd aperture starts on the second pixel of a chroma pair.
+            if crop.x % 2 != 0 {
+                pixels[0] = self
+                    .matrix
+                    .rgba(y_row[0], self.matrix.chroma(uv_row[0], uv_row[1]));
+                y_row = &y_row[1..];
+                uv_row = &uv_row[2..];
+                pixels = &mut pixels[1..];
+            }
+
+            let (y_pairs, y_tail) = y_row.as_chunks::<2>();
+            let mut uv_pairs = uv_row.as_chunks::<2>().0.iter();
+            let (pixel_pairs, pixel_tail) = pixels.as_chunks_mut::<2>();
+            for ((&[y0, y1], &[u, v]), [first, second]) in
+                y_pairs.iter().zip(uv_pairs.by_ref()).zip(pixel_pairs)
+            {
+                let chroma = self.matrix.chroma(u, v);
+                *first = self.matrix.rgba(y0, chroma);
+                *second = self.matrix.rgba(y1, chroma);
+            }
+            if let &[y] = y_tail {
+                let &[u, v] = uv_pairs.next().unwrap();
+                pixel_tail[0] = self.matrix.rgba(y, self.matrix.chroma(u, v));
             }
         }
         Ok(rgba)
@@ -452,17 +475,16 @@ impl Matrix {
         }
     }
 
-    fn rgba(&self, y: u8, u: u8, v: u8) -> [u8; 4] {
-        let y = (i32::from(y) - self.black) * self.luma;
+    fn chroma(&self, u: u8, v: u8) -> [i32; 3] {
         let u = i32::from(u) - 128;
         let v = i32::from(v) - 128;
+        [self.rv * v, -(self.gu * u + self.gv * v), self.bu * u]
+    }
+
+    fn rgba(&self, y: u8, [r, g, b]: [i32; 3]) -> [u8; 4] {
+        let y = (i32::from(y) - self.black) * self.luma;
         let channel = |value: i32| ((value + 8192) >> 14).clamp(0, 255) as u8;
-        [
-            channel(y + self.rv * v),
-            channel(y - self.gu * u - self.gv * v),
-            channel(y + self.bu * u),
-            255,
-        ]
+        [channel(y + r), channel(y + g), channel(y + b), 255]
     }
 }
 
@@ -503,14 +525,31 @@ mod tests {
 
     #[test]
     fn nv12_conversion_respects_bt709_and_full_range() {
+        let mut layout = Layout {
+            width: 2,
+            height: 1,
+            aperture: Aperture {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            default_stride: 2,
+            matrix: Matrix::new(true, false),
+        };
         assert_eq!(
-            Matrix::new(true, false).rgba(63, 102, 240),
+            layout.convert(&[63, 0, 102, 240], 2).unwrap(),
             [255, 1, 0, 255]
         );
+        layout.matrix = Matrix::new(true, true);
         assert_eq!(
-            Matrix::new(true, true).rgba(16, 128, 128),
+            layout.convert(&[16, 0, 128, 128], 2).unwrap(),
             [16, 16, 16, 255]
         );
-        assert_eq!(Matrix::new(false, true).rgba(76, 85, 255), [254, 0, 0, 255]);
+        layout.matrix = Matrix::new(false, true);
+        assert_eq!(
+            layout.convert(&[76, 0, 85, 255], 2).unwrap(),
+            [254, 0, 0, 255]
+        );
     }
 }

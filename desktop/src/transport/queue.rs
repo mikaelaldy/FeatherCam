@@ -5,8 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CAPACITY: usize = 3;
-const KEYFRAME_DELAY: Duration = Duration::from_millis(300);
+const CAPACITY: usize = 8;
+const KEYFRAME_DELAY: Duration = Duration::from_millis(200);
 
 pub(super) struct Packet {
     pub frame: Frame,
@@ -15,7 +15,7 @@ pub(super) struct Packet {
 
 #[derive(Default)]
 pub(super) struct FrameQueue {
-    pub revision: u64,
+    pub reconfigure_revision: u64,
     pub config: Option<Arc<Frame>>,
     frames: VecDeque<Packet>,
     synchronized: bool,
@@ -25,7 +25,11 @@ pub(super) struct FrameQueue {
 
 impl FrameQueue {
     pub fn reset(&mut self, now: Instant) {
-        self.revision = self.revision.wrapping_add(1);
+        self.reconfigure_revision = self.reconfigure_revision.wrapping_add(1);
+        self.wait_for_keyframe(now);
+    }
+
+    pub fn wait_for_keyframe(&mut self, now: Instant) {
         self.frames.clear();
         self.synchronized = false;
         self.waiting_since.get_or_insert(now);
@@ -45,7 +49,7 @@ impl FrameQueue {
             }
             MessageType::H264Keyframe | MessageType::H264Delta => {
                 if self.frames.len() == CAPACITY {
-                    self.reset(now);
+                    self.wait_for_keyframe(now);
                 }
                 if frame.msg_type == MessageType::H264Keyframe {
                     self.synchronized = true;
@@ -69,6 +73,10 @@ impl FrameQueue {
         self.frames.pop_front()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
     pub fn needs_keyframe(&mut self, now: Instant) -> bool {
         let due = self
             .waiting_since
@@ -87,38 +95,57 @@ impl FrameQueue {
 mod tests {
     use super::*;
 
+    fn push(queue: &mut FrameQueue, msg_type: MessageType, timestamp_ms: u32, now: Instant) {
+        queue.store(
+            Frame {
+                msg_type,
+                timestamp_ms,
+                payload: vec![1],
+            },
+            now,
+        );
+    }
+
+    fn burst(queue: &mut FrameQueue, now: Instant) {
+        push(queue, MessageType::H264Keyframe, 1, now);
+        for timestamp in 2..=8 {
+            push(queue, MessageType::H264Delta, timestamp, now);
+        }
+    }
+
+    #[test]
+    fn burst_keeps_all_eight_frames_in_order() {
+        let mut queue = FrameQueue::default();
+        let now = Instant::now();
+        burst(&mut queue, now);
+        for timestamp in 1..=8 {
+            assert_eq!(queue.pop().unwrap().frame.timestamp_ms, timestamp);
+        }
+        assert!(queue.pop().is_none());
+        assert!(!queue.needs_keyframe(now + Duration::from_millis(200)));
+    }
+
     #[test]
     fn overflow_drops_stale_frames_until_an_idr_and_keeps_config() {
         let mut queue = FrameQueue::default();
         let now = Instant::now();
-        let push = |queue: &mut FrameQueue, msg_type, timestamp_ms| {
-            queue.store(
-                Frame {
-                    msg_type,
-                    timestamp_ms,
-                    payload: vec![1],
-                },
-                now,
-            );
-        };
-        push(&mut queue, MessageType::H264Config, 0);
-        push(&mut queue, MessageType::H264Keyframe, 1);
-        push(&mut queue, MessageType::H264Delta, 2);
-        push(&mut queue, MessageType::H264Delta, 3);
-        assert_eq!(queue.frames.len(), CAPACITY);
-        let revision = queue.revision;
-        push(&mut queue, MessageType::H264Delta, 4);
-        push(&mut queue, MessageType::H264Delta, 5);
+        push(&mut queue, MessageType::H264Config, 0, now);
+        let revision = queue.reconfigure_revision;
+        burst(&mut queue, now);
+        push(&mut queue, MessageType::H264Delta, 9, now);
+        push(&mut queue, MessageType::H264Delta, 10, now);
         assert!(queue.pop().is_none());
-        assert_ne!(queue.revision, revision);
+        assert_eq!(queue.reconfigure_revision, revision);
         assert_eq!(queue.config.as_ref().unwrap().timestamp_ms, 0);
-        assert!(!queue.needs_keyframe(now + KEYFRAME_DELAY - Duration::from_millis(1)));
-        assert!(queue.needs_keyframe(now + KEYFRAME_DELAY));
-        assert!(!queue.needs_keyframe(now + KEYFRAME_DELAY));
-        push(&mut queue, MessageType::H264Keyframe, 6);
-        push(&mut queue, MessageType::H264Delta, 7);
-        assert!(!queue.needs_keyframe(now + KEYFRAME_DELAY * 3));
-        assert_eq!(queue.pop().unwrap().frame.timestamp_ms, 6);
-        assert_eq!(queue.pop().unwrap().frame.timestamp_ms, 7);
+        let request_at = now + Duration::from_millis(200);
+        assert!(!queue.needs_keyframe(request_at - Duration::from_millis(1)));
+        assert!(queue.needs_keyframe(request_at));
+        assert!(!queue.needs_keyframe(request_at));
+        push(&mut queue, MessageType::H264Keyframe, 11, request_at);
+        push(&mut queue, MessageType::H264Delta, 12, request_at);
+        assert!(!queue.needs_keyframe(request_at + Duration::from_secs(1)));
+        assert_eq!(queue.reconfigure_revision, revision);
+        assert_eq!(queue.pop().unwrap().frame.timestamp_ms, 11);
+        assert_eq!(queue.pop().unwrap().frame.timestamp_ms, 12);
     }
 }

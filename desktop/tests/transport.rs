@@ -18,7 +18,7 @@ use std::{
     ptr::null,
     slice,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -109,6 +109,108 @@ fn assert_live_decode(decoder: &mut impl FrameDecoder, size: (u32, u32), first_t
     assert_eq!(
         &output[..2],
         &[first_timestamp, first_timestamp.wrapping_add(33)]
+    );
+}
+
+#[test]
+fn connected_video_holds_the_preview_through_jitter_and_recovers_after_a_stall() {
+    if !native_available() {
+        return;
+    }
+    let frames = encode(INITIAL);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let receiver = Receiver::start(None, false);
+    receiver.connect(ConnectionTarget::Manual(listener.local_addr().unwrap()));
+    let mut stream = wait_for("connection to the test phone", || match listener.accept() {
+        Ok((stream, _)) => Some(stream),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+        Err(error) => panic!("{error}"),
+    });
+    stream.set_nonblocking(false).unwrap();
+    stream.set_nodelay(true).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    for command in [
+        ClientControl::GetCapabilities,
+        ClientControl::RequestKeyframe,
+    ] {
+        let request = read_frame(&mut stream).unwrap().unwrap();
+        assert_eq!(request.msg_type, MessageType::ControlJson);
+        assert_eq!(
+            serde_json::from_slice::<ClientControl>(&request.payload).unwrap(),
+            command
+        );
+    }
+    capabilities(&mut stream, INITIAL).unwrap();
+    let mut delta = frames[2].clone();
+    delta.timestamp_ms = 33;
+    let sent_at = Instant::now();
+    for frame in [&frames[0], &frames[1], &delta] {
+        write_frame(&mut stream, frame).unwrap();
+    }
+    let preview = wait_for("decoded delta before the gap", || {
+        receiver
+            .snapshot()
+            .preview
+            .filter(|frame| frame.timestamp_ms == 33)
+    });
+
+    thread::sleep(Duration::from_millis(600));
+    let snapshot = receiver.snapshot();
+    assert_eq!(
+        snapshot.telemetry.connection_state,
+        ConnectionState::Connected
+    );
+    assert!(
+        snapshot
+            .preview
+            .is_some_and(|held| Arc::ptr_eq(&held, &preview)),
+        "the preview changed during a 600 ms gap"
+    );
+    assert_eq!(
+        snapshot.telemetry.decoder_backend,
+        Some(DecoderBackend::MediaFoundation)
+    );
+
+    // Keep answering heartbeats while withholding video to isolate the video timeout.
+    wait_for("keyframe request after the stall", || {
+        let request = read_frame(&mut stream).unwrap().unwrap();
+        match request.msg_type {
+            MessageType::Heartbeat => {
+                write_frame(&mut stream, &request).unwrap();
+                None
+            }
+            MessageType::ControlJson => {
+                assert_eq!(
+                    serde_json::from_slice::<ClientControl>(&request.payload).unwrap(),
+                    ClientControl::RequestKeyframe
+                );
+                Some(())
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+    });
+    assert!(sent_at.elapsed() >= Duration::from_millis(2500));
+    let snapshot = receiver.snapshot();
+    assert_eq!(
+        snapshot.telemetry.connection_state,
+        ConnectionState::Connected
+    );
+    assert!(snapshot.preview.is_none());
+    assert!(snapshot.telemetry.decoder_backend.is_none());
+
+    let mut idr = frames[1].clone();
+    idr.timestamp_ms = 3000;
+    write_frame(&mut stream, &idr).unwrap();
+    let preview = wait_for("decoded IDR after the stall", || {
+        receiver.snapshot().preview
+    });
+    assert_eq!(preview.timestamp_ms, idr.timestamp_ms);
+    assert_eq!(
+        receiver.snapshot().telemetry.decoder_backend,
+        Some(DecoderBackend::MediaFoundation)
     );
 }
 

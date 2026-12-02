@@ -17,8 +17,8 @@ use std::{
 };
 
 const STANDBY_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
-const VIDEO_POLL: Duration = Duration::from_millis(3);
-const VIDEO_TIMEOUT: Duration = Duration::from_millis(450);
+const VIDEO_POLL: Duration = Duration::from_millis(2);
+const VIDEO_TIMEOUT: Duration = Duration::from_millis(2500);
 
 pub(super) fn run(
     shared: &Mutex<Shared>,
@@ -36,7 +36,7 @@ pub(super) fn run(
             (
                 shared.snapshot.telemetry.connection_state,
                 shared.snapshot.session_id,
-                shared.queue.revision,
+                shared.queue.reconfigure_revision,
                 shared
                     .snapshot
                     .capabilities
@@ -50,20 +50,24 @@ pub(super) fn run(
                 ..Video::default()
             };
         }
-        if let (ConnectionState::Connected, Some(size)) = (state, size) {
-            video.pump(shared, &mut sink, revision, size, &mut output_size, now);
-        }
+        let produced_frame = if let (ConnectionState::Connected, Some(size)) = (state, size) {
+            video.pump(shared, &mut sink, revision, size, &mut output_size, now)
+        } else {
+            false
+        };
 
-        let live = {
+        let (live, queued) = {
             let mut shared = shared.lock().unwrap();
-            if shared
-                .frame_published_at
-                .is_some_and(|last| last.elapsed() >= VIDEO_TIMEOUT)
+            if shared.snapshot.telemetry.connection_state == ConnectionState::Connected
+                && shared
+                    .frame_published_at
+                    .is_some_and(|last| last.elapsed() >= VIDEO_TIMEOUT)
             {
                 shared.clear_video();
-                shared.queue.reset(now);
+                shared.snapshot.telemetry.decoder_backend = None;
+                shared.queue.wait_for_keyframe(Instant::now());
             }
-            shared.snapshot.preview.is_some()
+            (shared.snapshot.preview.is_some(), !shared.queue.is_empty())
         };
         if !live && now >= next_standby {
             let card = match state {
@@ -89,6 +93,11 @@ pub(super) fn run(
             next_standby = now + STANDBY_INTERVAL;
         }
         let delay = if state == ConnectionState::Connected {
+            let ready_to_decode =
+                size.is_some() && video.retry_at.is_none_or(|deadline| now >= deadline);
+            if produced_frame || (queued && ready_to_decode) {
+                continue;
+            }
             VIDEO_POLL
         } else {
             next_standby.saturating_duration_since(Instant::now())
@@ -117,9 +126,9 @@ impl Video {
         size: (u32, u32),
         output_size: &mut (u32, u32),
         now: Instant,
-    ) {
+    ) -> bool {
         if self.retry_at.is_some_and(|deadline| now < deadline) {
-            return;
+            return false;
         }
         if self.metrics.is_none() {
             self.metrics = Some(Metrics {
@@ -128,9 +137,12 @@ impl Video {
                 bytes: 0,
             });
         }
-        match self.decode(shared, revision, size) {
-            Ok(Some(frame)) => self.publish(shared, sink, revision, frame, output_size),
-            Ok(None) => {}
+        let produced_frame = match self.decode(shared, revision, size) {
+            Ok(Some(frame)) => {
+                self.publish(shared, sink, revision, frame, output_size);
+                true
+            }
+            Ok(None) => false,
             Err(error) => {
                 let severe = !matches!(
                     error,
@@ -141,22 +153,24 @@ impl Video {
                     self.retry_at = Some(now + Duration::from_secs(1));
                 }
                 let mut shared = shared.lock().unwrap();
-                if shared.snapshot.session_id == self.session && shared.queue.revision == revision {
+                if shared.snapshot.session_id == self.session
+                    && shared.queue.reconfigure_revision == revision
+                {
                     shared.queue.reset(now);
                     if severe {
                         shared.decoder_error = Some(error.to_string());
                         shared.snapshot.telemetry.decoder_backend = None;
                     }
                 }
-                return;
+                return false;
             }
-        }
+        };
         let metrics = self.metrics.as_mut().unwrap();
         let elapsed = now.saturating_duration_since(metrics.start);
         if elapsed >= Duration::from_secs(1) {
             let mut shared = shared.lock().unwrap();
             if shared.snapshot.session_id != self.session {
-                return;
+                return produced_frame;
             }
             let bytes = shared.bytes_received;
             let seconds = elapsed.as_secs_f32();
@@ -175,6 +189,7 @@ impl Video {
                 bytes,
             };
         }
+        produced_frame
     }
 
     fn decode(
@@ -186,7 +201,9 @@ impl Video {
         let restarting = self.revision != Some(revision) || self.decoder.is_none();
         let (packet, config) = {
             let mut shared = shared.lock().unwrap();
-            if shared.snapshot.session_id != self.session || shared.queue.revision != revision {
+            if shared.snapshot.session_id != self.session
+                || shared.queue.reconfigure_revision != revision
+            {
                 return Ok(None);
             }
             (
@@ -207,7 +224,6 @@ impl Video {
             self.revision = Some(revision);
         }
         let decoder = self.decoder.as_mut().unwrap();
-        let decoded = decoder.try_recv_frame()?;
         if let Some(config) = config {
             decoder.push_nal(&config.payload, config.timestamp_ms)?;
         }
@@ -218,7 +234,7 @@ impl Video {
             }
             self.pending.push_back((frame.timestamp_ms, received_at));
         }
-        Ok(decoded)
+        decoder.try_recv_frame()
     }
 
     fn publish(
@@ -250,7 +266,9 @@ impl Video {
         let frame = Arc::new(frame);
         {
             let mut shared = shared.lock().unwrap();
-            if shared.snapshot.session_id != self.session || shared.queue.revision != revision {
+            if shared.snapshot.session_id != self.session
+                || shared.queue.reconfigure_revision != revision
+            {
                 return;
             }
             let now = Instant::now();
