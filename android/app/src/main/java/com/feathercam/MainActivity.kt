@@ -143,6 +143,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         super.onCreate(savedInstanceState)
         configureWindow()
         buildUi()
+        setSystemBars(hidden = false)
         render(state)
         renderAddress()
     }
@@ -596,7 +597,6 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         window.navigationBarColor = Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
-        setSystemBars(hidden = false)
     }
 
     @Suppress("DEPRECATION")
