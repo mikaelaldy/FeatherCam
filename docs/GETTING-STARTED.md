@@ -1,6 +1,6 @@
 # Getting Started with FeatherCam
 
-This guide covers FeatherCam v0.3.0 on Windows 10 or 11 and Android 8.0 or later.
+This guide covers FeatherCam v0.3.1 on Windows 10 or 11 and Android 8.0 or later.
 
 ---
 

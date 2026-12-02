@@ -10,6 +10,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\driver\install.ps1 -Downlo
 iscc .\installer\FeatherCam.iss
 ```
 
-The output is `dist\FeatherCam-Setup-x64.exe`. The default version is `0.3.0`. To set another version, run `iscc /DAppVersion=0.3.1 .\installer\FeatherCam.iss`.
+The output is `dist\FeatherCam-Setup-x64.exe`. The default version is `0.3.1`. To set another version, run `iscc /DAppVersion=0.3.2 .\installer\FeatherCam.iss`.
 
 Setup uses the bundled DLL to register the virtual camera offline. If Setup cannot verify the registration, it logs the failed check and returns exit code `10`.
