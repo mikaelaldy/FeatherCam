@@ -1,0 +1,27 @@
+<resources>
+    <string name="studio_camera_ready">Camera ready</string>
+    <string name="studio_preview_hint">Tap Start camera, then connect from FeatherCam on Windows.</string>
+    <string name="studio_opening_camera">Opening camera…</string>
+    <string name="studio_preview_unavailable">Preview unavailable</string>
+    <string name="studio_start_camera">Start camera</string>
+    <string name="studio_stop">Stop</string>
+    <string name="studio_flip">Flip</string>
+    <string name="studio_blackout">Blackout</string>
+    <string name="studio_blackout_description">Blackout mode. Double-tap to wake.</string>
+    <string name="studio_qr">QR</string>
+    <string name="studio_show_qr">Show pairing QR code</string>
+    <string name="studio_qr_description">Pairing QR code for %1$s</string>
+    <string name="studio_close">Close</string>
+    <string name="studio_connection_hint">Wi-Fi · USB connects automatically</string>
+    <string name="studio_no_lan">No Wi-Fi or Ethernet</string>
+    <string name="studio_wifi_address">Wi-Fi address</string>
+    <string name="studio_copy_address">Copy address %1$s</string>
+    <string name="studio_copied">Copied</string>
+    <string name="studio_back_wide">Back wide</string>
+    <string name="studio_no_lens">No lens active</string>
+    <string name="studio_format">%1$d×%2$d · %3$d fps</string>
+    <string name="studio_format_pending">Format pending</string>
+    <string name="studio_error">Error</string>
+    <string name="studio_camera_permission">Allow camera access to start streaming.</string>
+    <string name="studio_start_failed">Could not start streaming.</string>
+</resources>

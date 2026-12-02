@@ -4,7 +4,10 @@ import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Dialog
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -18,8 +21,11 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -27,13 +33,19 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ImageSpan
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -45,7 +57,7 @@ import android.widget.TextView
 import java.net.Inet4Address
 
 class MainActivity : Activity(), TextureView.SurfaceTextureListener {
-    private lateinit var content: ScrollView
+    private lateinit var content: LinearLayout
     private val statusDot = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private lateinit var statusText: TextView
     private lateinit var preview: TextureView
@@ -59,8 +71,12 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var blackoutButton: Button
     private lateinit var message: TextView
     private lateinit var address: TextView
-    private lateinit var qr: QrView
+    private lateinit var addressControl: LinearLayout
+    private lateinit var qrButton: Button
     private lateinit var blackoutOverlay: BlackoutView
+    private var wifiEndpoint: String? = null
+    private var qrDialog: Dialog? = null
+    private val restoreAddress = Runnable { renderAddress() }
     private var binder: StreamService.LocalBinder? = null
     private var previewOwner: StreamService.LocalBinder? = null
     private var binding = false
@@ -71,6 +87,15 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private var state = StreamService.State()
     private val networks = linkedMapOf<Network, String>()
     private val connectivity get() = getSystemService(ConnectivityManager::class.java)
+    private val displays get() = getSystemService(DisplayManager::class.java)
+
+    private val displayUpdates = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (preview.display?.displayId == displayId) orientPreview()
+        }
+    }
 
     private val updates = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -88,6 +113,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
         override fun onServiceDisconnected(name: ComponentName) {
             binder = null
+            startPending = false
             render(StreamService.State())
         }
     }
@@ -106,6 +132,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
         override fun onLost(network: Network) {
             runOnUiThread {
+                if (!watchingNetwork) return@runOnUiThread
                 networks.remove(network)
                 showAddress()
             }
@@ -114,9 +141,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureWindow()
         buildUi()
         render(state)
-        showAddress()
+        renderAddress()
     }
 
     override fun onStart() {
@@ -134,6 +162,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             .build()
         watchingNetwork = true
         connectivity.registerNetworkCallback(networkRequest, networkUpdates)
+        displays.registerDisplayListener(displayUpdates, Handler(Looper.getMainLooper()))
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -146,6 +175,8 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         watchingNetwork = false
         connectivity.unregisterNetworkCallback(networkUpdates)
         networks.clear()
+        showAddress()
+        displays.unregisterDisplayListener(displayUpdates)
         unregisterReceiver(updates)
         preview.surfaceTexture?.let { surface -> previewOwner?.detachPreview(surface) }
         if (binding) unbindService(connection)
@@ -156,121 +187,147 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun buildUi() {
         val root = FrameLayout(this).apply { setBackgroundColor(STUDIO_BG) }
-        content = ScrollView(this).apply { isFillViewport = true }
-        val panel = LinearLayout(this).apply {
+        val dock = buildDock()
+        content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(24))
-        }
-        val top = row()
-        top.addView(label(getString(R.string.app_name), 18f, INK).apply {
-            typeface = semibold()
-            letterSpacing = -0.015f
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-        top.addView(View(this).apply {
-            background = statusDot
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
-        statusText = label("", LABEL_SIZE, MUTED).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        top.addView(statusText)
-        panel.addView(top, block(0))
-
-        val finder = object : FrameLayout(this) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val measuredWidth = MeasureSpec.getSize(widthMeasureSpec)
-                val isPortrait = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
-                val desiredHeight = if (isPortrait) {
-                    minOf(measuredWidth * 4 / 3, (resources.displayMetrics.heightPixels * 0.44f).toInt())
-                } else {
-                    measuredWidth * 9 / 16
-                }
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(desiredHeight, MeasureSpec.EXACTLY))
+            addView(buildTopBar(), LinearLayout.LayoutParams(-1, dp(52)))
+            addView(buildViewfinder(), LinearLayout.LayoutParams(-1, 0, 1f).apply {
+                marginStart = dp(12)
+                marginEnd = dp(12)
+            })
+            addView(buildMetadata(), LinearLayout.LayoutParams(-1, -2))
+            message = label(BODY_SIZE, INK).apply {
+                background = shape(STUDIO_SURFACE, 10, DANGER)
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                visibility = View.GONE
             }
-        }.apply {
-            background = shape(STUDIO_BG, 10)
-            foreground = shape(Color.TRANSPARENT, 10, STUDIO_BORDER)
-            clipToOutline = true
+            addView(message, LinearLayout.LayoutParams(-1, -2).apply {
+                marginStart = dp(12)
+                marginEnd = dp(12)
+                bottomMargin = dp(8)
+            })
+            addView(dock, LinearLayout.LayoutParams(-1, -2))
         }
-        preview = TextureView(this).apply {
-            isOpaque = false
-            surfaceTextureListener = this@MainActivity
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        finder.addView(preview, FrameLayout.LayoutParams(-1, -1))
-        previewEmpty = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(STUDIO_BG)
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        previewTitle = label("", BODY_SIZE, INK).apply { gravity = Gravity.CENTER }
-        previewHint = label("Tap Start camera, then connect over USB or Wi-Fi.", LABEL_SIZE, MUTED).apply {
-            gravity = Gravity.CENTER
-        }
-        previewEmpty.addView(previewTitle)
-        previewEmpty.addView(previewHint, block(4))
-        finder.addView(previewEmpty, FrameLayout.LayoutParams(-1, -1))
-        panel.addView(finder, block(16))
-
-        val metadata = row()
-        lensLabel = label("", LABEL_SIZE, MUTED)
-        formatLabel = label("", LABEL_SIZE, MUTED).apply {
-            gravity = Gravity.END
-            fontFeatureSettings = "tnum"
-        }
-        metadata.addView(lensLabel, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-        metadata.addView(formatLabel)
-        panel.addView(metadata, block(8))
-
-        startStop = action("Start camera", primary = true) {
-            if (state.running) stopStreaming() else askForCamera()
-        }
-        panel.addView(startStop, block(16))
-
-        val actions = row()
-        flip = action("Flip lens") { binder?.flipCamera() }
-        blackoutButton = action("Blackout mode") { binder?.toggleBlackout() }
-        actions.addView(flip, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-        actions.addView(blackoutButton, LinearLayout.LayoutParams(0, -2, 1f))
-        panel.addView(actions, block(8))
-
-        message = label("", BODY_SIZE, INK).apply {
-            background = shape(STUDIO_SURFACE, 10, DANGER)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            visibility = View.GONE
-        }
-        panel.addView(message, block(12))
-
-        panel.addView(View(this).apply { setBackgroundColor(STUDIO_BORDER) }, block(16, 1))
-        val connection = row()
-        val connectionText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        connectionText.addView(label("Wi-Fi address", LABEL_SIZE, MUTED))
-        address = label("", BODY_SIZE, INK).apply {
-            fontFeatureSettings = "tnum"
-            setTextIsSelectable(true)
-        }
-        connectionText.addView(address, block(4))
-        connectionText.addView(label("USB connects automatically", LABEL_SIZE, MUTED), block(4))
-        connection.addView(connectionText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(12) })
-        qr = QrView(this).apply {
-            background = shape(ON_FILL, 8)
-            clipToOutline = true
-        }
-        connection.addView(qr, LinearLayout.LayoutParams(dp(112), dp(112)))
-        panel.addView(connection, block(12))
-        content.addView(panel)
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
 
         blackoutOverlay = BlackoutView(this) { binder?.toggleBlackout() }
         root.addView(blackoutOverlay, FrameLayout.LayoutParams(-1, -1))
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            applyStudioInsets(insets, dock)
+            insets
+        }
         setContentView(root)
+    }
+
+    private fun buildTopBar() = row().apply {
+        setPadding(dp(16), 0, dp(16), 0)
+        addView(label(18f, INK, R.string.app_name).apply {
+            typeface = semibold()
+            letterSpacing = -0.015f
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        addView(View(this@MainActivity).apply {
+            background = statusDot
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+        statusText = label(LABEL_SIZE, MUTED).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        addView(statusText)
+    }
+
+    private fun buildViewfinder() = FrameLayout(this).apply {
+        background = shape(STUDIO_BG, 14)
+        foreground = shape(Color.TRANSPARENT, 14, STUDIO_BORDER)
+        clipToOutline = true
+        preview = TextureView(this@MainActivity).apply {
+            isOpaque = false
+            surfaceTextureListener = this@MainActivity
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        addView(preview, FrameLayout.LayoutParams(-1, -1))
+        previewEmpty = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(STUDIO_BG)
+            setPadding(dp(16), 0, dp(16), 0)
+        }
+        previewTitle = label(BODY_SIZE, INK).apply {
+            gravity = Gravity.CENTER
+            typeface = semibold()
+        }
+        previewHint = label(LABEL_SIZE, MUTED, R.string.studio_preview_hint).apply {
+            gravity = Gravity.CENTER
+            maxWidth = dp(260)
+        }
+        previewEmpty.addView(previewTitle)
+        previewEmpty.addView(previewHint, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        addView(previewEmpty, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun buildMetadata() = row().apply {
+        setPadding(dp(16), dp(8), dp(16), dp(8))
+        lensLabel = label(LABEL_SIZE, MUTED)
+        formatLabel = label(LABEL_SIZE, MUTED).apply {
+            gravity = Gravity.END
+            fontFeatureSettings = "tnum"
+        }
+        addView(lensLabel, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        addView(formatLabel)
+    }
+
+    private fun buildDock() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        setBackgroundColor(STUDIO_SURFACE)
+        foreground = topDivider(STUDIO_BORDER)
+
+        startStop = action(R.string.studio_start_camera, primary = true) {
+            if (state.running) stopStreaming() else askForCamera()
+        }
+        flip = action(R.string.studio_flip, icon = R.drawable.ic_flip_lens) { binder?.flipCamera() }
+        blackoutButton = action(R.string.studio_blackout, icon = R.drawable.ic_blackout) { binder?.toggleBlackout() }
+
+        val actions = row()
+        actions.addView(flip, LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(10) })
+        actions.addView(startStop, LinearLayout.LayoutParams(0, dp(52), 1.4f).apply { marginEnd = dp(10) })
+        actions.addView(blackoutButton, LinearLayout.LayoutParams(0, dp(52), 1f))
+        addView(actions, block(0))
+        addView(buildConnectionFooter(), block(12))
+    }
+
+    private fun buildConnectionFooter() = row().apply {
+        foreground = topDivider(STUDIO_RAISED)
+        setPadding(0, dp(10), 0, 0)
+        addressControl = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(40)
+            background = RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), null, shape(ON_FILL, 8))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setOnClickListener { copyAddress() }
+        }
+        address = label(BODY_SIZE, INK).apply { fontFeatureSettings = "tnum" }
+        addressControl.addView(address)
+        addressControl.addView(label(LABEL_SIZE, MUTED, R.string.studio_connection_hint))
+        addView(addressControl, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(12) })
+        qrButton = action(R.string.studio_qr, icon = R.drawable.ic_qr, radius = 8) {
+            if (qrDialog == null) showQrSheet() else qrDialog?.dismiss()
+        }.apply {
+            contentDescription = getString(R.string.studio_show_qr)
+            setPadding(dp(10), 0, dp(10), 0)
+        }
+        addView(qrButton, LinearLayout.LayoutParams(-2, dp(40)))
+    }
+
+    private fun topDivider(color: Int) = LayerDrawable(arrayOf(ColorDrawable(color))).apply {
+        setLayerGravity(0, Gravity.TOP or Gravity.FILL_HORIZONTAL)
+        setLayerHeight(0, dp(1))
     }
 
     private fun render(next: StreamService.State) {
         if (next.running != state.running) {
-            startStop.text = if (next.running) "Stop streaming" else "Start camera"
+            startStop.setText(if (next.running) R.string.studio_stop else R.string.studio_start_camera)
             startStop.background = actionBackground(if (next.running) DANGER else PRIMARY)
         }
         state = next
@@ -278,48 +335,110 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         startStop.setAvailable(!startPending)
         flip.setAvailable(next.running && !next.changing && next.canFlip)
         blackoutButton.setAvailable(next.running && !next.changing)
-        previewTitle.text = when {
-            !next.running -> "Camera ready"
-            next.changing -> "Opening camera…"
-            else -> "Preview unavailable"
-        }
-        previewHint.visibility = if (next.running) View.GONE else View.VISIBLE
+        previewTitle.setText(when {
+            startPending || next.changing -> R.string.studio_opening_camera
+            !next.running -> R.string.studio_camera_ready
+            else -> R.string.studio_preview_unavailable
+        })
+        previewHint.visibility = if (next.running || startPending) View.GONE else View.VISIBLE
         previewEmpty.visibility = if (next.previewSize == null) View.VISIBLE else View.GONE
         lensLabel.text = when (val lens = next.lensLabel) {
-            "Back Wide" -> "Back wide"
-            null -> "Lens"
+            "Back Wide" -> getString(R.string.studio_back_wide)
+            null -> getString(R.string.studio_no_lens)
             else -> lens
         }
-        formatLabel.text = next.format?.let { "${it.width}×${it.height} · ${it.fps} fps" }
-            ?: if (next.running) "Format pending" else "Format appears when running"
-        showMessage(next.error)
-        showBlackout(next.blackout)
-        orientPreview()
-    }
-
-    private fun showMessage(text: String?) {
-        message.text = text.orEmpty()
-        message.visibility = if (text == null) View.GONE else View.VISIBLE
-        statusText.text = if (text == null) state.status else "Error"
+        formatLabel.text = next.format?.let { getString(R.string.studio_format, it.width, it.height, it.fps) }
+            ?: if (next.running) getString(R.string.studio_format_pending) else ""
+        message.text = next.error.orEmpty()
+        message.visibility = if (next.error == null) View.GONE else View.VISIBLE
+        statusText.text = if (next.error == null) next.status else getString(R.string.studio_error)
         statusDot.setColor(when {
-            text != null -> DANGER
-            state.connected -> ACCENT
-            state.running -> PRIMARY
+            next.error != null -> DANGER
+            next.connected -> ACCENT
+            next.running -> PRIMARY
             else -> MUTED
         })
+        showBlackout(next.blackout)
+        orientPreview()
     }
 
     private fun showAddress() {
         val ip = networks[connectivity.activeNetwork] ?: networks.values.firstOrNull()
         val endpoint = ip?.let { "$it:${Protocol.PORT}" }
-        address.text = endpoint ?: "No Wi-Fi or Ethernet"
-        qr.show(endpoint)
+        if (endpoint == wifiEndpoint) return
+        wifiEndpoint = endpoint
+        qrDialog?.dismiss()
+        address.removeCallbacks(restoreAddress)
+        renderAddress()
+    }
+
+    private fun renderAddress(copied: Boolean = false) {
+        val endpoint = wifiEndpoint
+        address.text = when {
+            copied -> getString(R.string.studio_copied)
+            endpoint != null -> endpoint
+            else -> getString(R.string.studio_no_lan)
+        }
+        addressControl.contentDescription = when {
+            copied -> getString(R.string.studio_copied)
+            endpoint != null -> getString(R.string.studio_copy_address, endpoint)
+            else -> null
+        }
+        addressControl.isClickable = endpoint != null
+        addressControl.isFocusable = endpoint != null
+        qrButton.setAvailable(endpoint != null)
+    }
+
+    private fun copyAddress() {
+        val endpoint = wifiEndpoint ?: return
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(
+            ClipData.newPlainText(getString(R.string.studio_wifi_address), endpoint),
+        )
+        address.removeCallbacks(restoreAddress)
+        renderAddress(copied = true)
+        address.postDelayed(restoreAddress, 1500)
+    }
+
+    private fun showQrSheet() {
+        val endpoint = wifiEndpoint ?: return
+        val dialog = Dialog(this).apply { requestWindowFeature(Window.FEATURE_NO_TITLE) }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = shape(STUDIO_SURFACE, 12, STUDIO_BORDER)
+            addView(QrView(this@MainActivity, endpoint).apply {
+                background = shape(ON_FILL, 8)
+                clipToOutline = true
+            }, LinearLayout.LayoutParams(dp(180), dp(180)))
+            addView(label(BODY_SIZE, INK).apply {
+                text = endpoint
+                gravity = Gravity.CENTER
+                fontFeatureSettings = "tnum"
+            }, block(12))
+            addView(action(R.string.studio_close) { dialog.dismiss() }, block(12, 48))
+        }
+        dialog.setContentView(ScrollView(this).apply { addView(panel) })
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnDismissListener { if (qrDialog === dialog) qrDialog = null }
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.64f)
+        }
+        qrDialog = dialog
+        dialog.show()
+        dialog.window?.setLayout(minOf(resources.displayMetrics.widthPixels - dp(24), dp(420)), -2)
     }
 
     private fun showBlackout(enabled: Boolean) {
         if (enabled == blackedOut) return
         blackedOut = enabled
-        if (enabled) previousBrightness = window.attributes.screenBrightness
+        if (enabled) {
+            qrDialog?.dismiss()
+            previousBrightness = window.attributes.screenBrightness
+        }
         window.attributes = window.attributes.apply { screenBrightness = if (enabled) 0.01f else previousBrightness }
         blackoutOverlay.show(enabled)
         content.importantForAccessibility =
@@ -334,6 +453,43 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     @Suppress("DEPRECATION")
+    private fun configureWindow() {
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
+        setSystemBars(hidden = false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyStudioInsets(insets: WindowInsets, dock: LinearLayout) {
+        val bottom: Int
+        if (Build.VERSION.SDK_INT >= 30) {
+            val safe = insets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+            )
+            content.setPadding(safe.left, safe.top, safe.right, 0)
+            bottom = safe.bottom
+        } else {
+            var left = insets.stableInsetLeft
+            var top = insets.stableInsetTop
+            var right = insets.stableInsetRight
+            var legacyBottom = insets.stableInsetBottom
+            if (Build.VERSION.SDK_INT >= 28) {
+                insets.displayCutout?.let { cutout ->
+                    left = maxOf(left, cutout.safeInsetLeft)
+                    top = maxOf(top, cutout.safeInsetTop)
+                    right = maxOf(right, cutout.safeInsetRight)
+                    legacyBottom = maxOf(legacyBottom, cutout.safeInsetBottom)
+                }
+            }
+            content.setPadding(left, top, right, 0)
+            bottom = legacyBottom
+        }
+        dock.setPadding(dp(16), dp(16), dp(16), dp(16) + bottom)
+    }
+
+    @Suppress("DEPRECATION")
     private fun setSystemBars(hidden: Boolean) {
         if (Build.VERSION.SDK_INT >= 30) {
             window.insetsController?.apply {
@@ -341,9 +497,12 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 if (hidden) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars())
             }
         } else {
-            window.decorView.systemUiVisibility = if (hidden) {
+            val layout = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            val visibility = if (hidden) {
                 View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
             } else 0
+            window.decorView.systemUiVisibility = layout or visibility
         }
     }
 
@@ -380,7 +539,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             CAMERA_PERMISSION -> if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
                 askForNotifications()
             } else {
-                showMessage("Allow camera access to start streaming.")
+                render(state.copy(error = getString(R.string.studio_camera_permission)))
             }
             NOTIFICATION_PERMISSION -> if (results.isNotEmpty()) startStreaming()
         }
@@ -389,13 +548,11 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun startStreaming() {
         try {
             startPending = true
-            startStop.setAvailable(false)
-            showMessage(null)
+            render(state.copy(error = null))
             startForegroundService(Intent(this, StreamService::class.java).setAction(StreamService.ACTION_START))
         } catch (error: RuntimeException) {
             startPending = false
-            startStop.setAvailable(true)
-            showMessage(error.message ?: "Could not start streaming.")
+            render(state.copy(error = error.message ?: getString(R.string.studio_start_failed)))
         }
     }
 
@@ -424,65 +581,74 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
 
-    @Suppress("DEPRECATION")
     private fun orientPreview() {
         val size = state.previewSize ?: return
-        val width = preview.width.toFloat()
-        val height = preview.height.toFloat()
-        if (width == 0f || height == 0f) return
-        val displayRotation = when (windowManager.defaultDisplay.rotation) {
-            Surface.ROTATION_90 -> 90
+        val width = preview.width
+        val height = preview.height
+        if (width == 0 || height == 0) return
+        val display = preview.display ?: return
+        val displayDegrees = when (display.rotation) {
+            Surface.ROTATION_90 -> -90
             Surface.ROTATION_180 -> 180
-            Surface.ROTATION_270 -> 270
+            Surface.ROTATION_270 -> 90
             else -> 0
         }
-        val rotation = state.sensorOrientation + if (state.frontFacing) displayRotation else -displayRotation
-        val sideways = rotation % 180 != 0
-        val rotatedWidth = if (sideways) size.height else size.width
-        val rotatedHeight = if (sideways) size.width else size.height
-        val fill = maxOf(width / rotatedWidth, height / rotatedHeight)
         preview.setTransform(Matrix().apply {
-            setTranslate(-width / 2, -height / 2)
-            postScale(size.width * fill / width, size.height * fill / height)
-            postRotate(rotation.toFloat())
-            if (state.frontFacing) postScale(-1f, 1f)
-            postTranslate(width / 2, height / 2)
+            setValues(previewTransform(width, height, size.width, size.height, state.sensorOrientation, displayDegrees))
         })
     }
 
-    private fun label(value: String, size: Float, color: Int) = TextView(this).apply {
-        text = value
+    private fun label(size: Float, color: Int, title: Int = 0) = TextView(this).apply {
+        if (title != 0) setText(title)
         textSize = size
         setTextColor(color)
         if (size == LABEL_SIZE) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
-    private fun action(text: String, primary: Boolean = false, click: () -> Unit) = Button(this).apply {
-        this.text = text
+    private fun action(
+        title: Int,
+        primary: Boolean = false,
+        icon: Int = 0,
+        radius: Int = 10,
+        click: () -> Unit,
+    ) = Button(this).apply {
+        setText(title)
+        if (icon != 0) {
+            val caption = getString(title)
+            val glyph = requireNotNull(getDrawable(icon)).apply {
+                setBounds(0, 0, dp(18), dp(18))
+            }
+            val alignment = if (Build.VERSION.SDK_INT >= 29) ImageSpan.ALIGN_CENTER else ImageSpan.ALIGN_BOTTOM
+            text = SpannableString("\uFFFC\u2002$caption").apply {
+                setSpan(ImageSpan(glyph, alignment), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            contentDescription = caption
+        }
         isAllCaps = false
         textSize = BODY_SIZE
         letterSpacing = 0f
         typeface = if (primary) semibold() else Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        minHeight = dp(48)
-        minimumHeight = dp(48)
+        minHeight = 0
+        minimumHeight = 0
         minWidth = 0
         minimumWidth = 0
-        val horizontalPadding = dp(if (primary) 16 else 14)
-        setPadding(horizontalPadding, dp(8), horizontalPadding, dp(8))
+        setPadding(0, 0, 0, 0)
+        gravity = Gravity.CENTER
         stateListAnimator = null
-        background = actionBackground(if (primary) PRIMARY else STUDIO_RAISED)
+        background = actionBackground(if (primary) PRIMARY else STUDIO_RAISED, radius)
         setTextColor(if (primary) ON_FILL else INK)
         setOnClickListener { click() }
     }
 
-    private fun actionBackground(fill: Int): RippleDrawable {
-        val base = shape(fill, 10, if (fill == STUDIO_RAISED) STUDIO_BORDER else null)
-        if (fill == PRIMARY) {
-            base.setStroke(dp(1), ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_enabled, android.R.attr.state_hovered), intArrayOf()),
-                intArrayOf(PRIMARY_HOVER, Color.TRANSPARENT),
-            ))
-        }
+    private fun actionBackground(fill: Int, radius: Int = 10): RippleDrawable {
+        val base = shape(fill, radius)
+        val border = if (fill == STUDIO_RAISED) STUDIO_BORDER else Color.TRANSPARENT
+        val focus = if (fill == STUDIO_RAISED) PRIMARY else ON_FILL
+        val hover = if (fill == PRIMARY) PRIMARY_HOVER else focus
+        base.setStroke(dp(1), ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_hovered), intArrayOf()),
+            intArrayOf(focus, hover, border),
+        ))
         val rippleColor = if (fill == STUDIO_RAISED) 0x26FFFFFF else 0x26000000
         return RippleDrawable(ColorStateList.valueOf(rippleColor), base, null)
     }
@@ -518,7 +684,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private class BlackoutView(context: Context, exit: () -> Unit) : FrameLayout(context) {
         private val hint = TextView(context).apply {
             setText(R.string.blackout_wake)
-            textSize = 13f
+            textSize = LABEL_SIZE
             setTextColor(0xFF3A3A3A.toInt())
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -542,7 +708,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             setBackgroundColor(Color.BLACK)
             visibility = GONE
             isFocusable = true
-            contentDescription = "Blackout mode. Double-tap to wake."
+            contentDescription = context.getString(R.string.studio_blackout_description)
             setOnClickListener { exit() }
             addView(hint, LayoutParams(-2, -2, Gravity.CENTER))
         }
@@ -578,22 +744,15 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         override fun performClick(): Boolean = super.performClick()
     }
 
-    private class QrView(context: Context) : View(context) {
+    private class QrView(context: Context, endpoint: String) : View(context) {
         private val paint = Paint().apply { color = Color.BLACK }
-        private var endpoint: String? = null
-        private var matrix: Array<BooleanArray>? = null
+        private val modules = LanQr.encode(endpoint)
 
-        fun show(value: String?) {
-            visibility = if (value == null) GONE else VISIBLE
-            if (endpoint == value) return
-            endpoint = value
-            matrix = value?.let(LanQr::encode)
-            contentDescription = value?.let { "QR code for $it" }
-            invalidate()
+        init {
+            contentDescription = context.getString(R.string.studio_qr_description, endpoint)
         }
 
         override fun onDraw(canvas: Canvas) {
-            val modules = matrix ?: return
             val step = minOf(width, height) / (LanQr.SIZE + 8)
             if (step == 0) return
             val left = (width - LanQr.SIZE * step) / 2
