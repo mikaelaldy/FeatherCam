@@ -1,4 +1,5 @@
 use super::*;
+use crate::decoder::AutoDecoder;
 
 #[test]
 fn decodes_live_h264_with_sender_timestamps_and_reconfigures() {
@@ -18,7 +19,7 @@ fn decodes_live_h264_with_sender_timestamps_and_reconfigures() {
 #[cfg(windows)]
 #[test]
 fn falls_back_when_ffmpeg_rejects_a_hardware_accelerator() {
-    let mut decoder = FfmpegDecoder::start(64, 48, "invalid-test-accelerator").unwrap();
+    let mut decoder = FfmpegDecoder::start(64, 48, "invalid-test-accelerator", Vec::new()).unwrap();
     assert_eq!(decoder.backend(), DecoderBackend::D3d11va);
     let encoded = encode(64, 48);
     decode_first_two(&mut decoder, &encoded, 64, 48);
@@ -55,7 +56,57 @@ fn replays_codec_config_and_keyframe_after_early_hardware_exit() {
     assert_eq!(next_frame(&mut decoder).timestamp_ms, u32::MAX);
 }
 
-fn decode_first_two(decoder: &mut FfmpegDecoder, encoded: &[u8], width: u32, height: u32) {
+#[test]
+fn auto_decoder_uses_ffmpeg_if_native_initialization_fails() {
+    let mut decoder = AutoDecoder::with_native(64, 48, || {
+        Err(DecoderError::MediaFoundation(
+            "test: initialization failed".into(),
+        ))
+    })
+    .unwrap();
+    decode_first_two(&mut decoder, &encode(64, 48), 64, 48);
+    assert_ne!(decoder.backend(), DecoderBackend::MediaFoundation);
+}
+
+#[test]
+fn auto_decoder_replays_config_and_idr_after_native_first_picture_error() {
+    let mut decoder =
+        AutoDecoder::with_native(64, 48, || Ok(Box::new(RejectFirstPicture))).unwrap();
+    assert_eq!(decoder.backend(), DecoderBackend::MediaFoundation);
+    decode_first_two(&mut decoder, &encode(64, 48), 64, 48);
+    assert_ne!(decoder.backend(), DecoderBackend::MediaFoundation);
+}
+
+struct RejectFirstPicture;
+
+impl FrameDecoder for RejectFirstPicture {
+    fn push_nal(&mut self, bytes: &[u8], _: u32) -> Result<(), DecoderError> {
+        if has_coded_picture(bytes) {
+            return Err(DecoderError::MediaFoundation(
+                "test: first picture failed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn try_recv_frame(&mut self) -> Result<Option<DecodedFrame>, DecoderError> {
+        Ok(None)
+    }
+
+    fn recv_frame_timeout(&mut self, _: Duration) -> Result<Option<DecodedFrame>, DecoderError> {
+        Ok(None)
+    }
+
+    fn reconfigure(&mut self, _: u32, _: u32) -> Result<(), DecoderError> {
+        Ok(())
+    }
+
+    fn backend(&self) -> DecoderBackend {
+        DecoderBackend::MediaFoundation
+    }
+}
+
+fn decode_first_two(decoder: &mut impl FrameDecoder, encoded: &[u8], width: u32, height: u32) {
     let units = access_units(encoded);
     push_first_unit(decoder, units[0]);
     decoder.push_nal(units[1], 11).unwrap();
@@ -72,14 +123,14 @@ fn decode_first_two(decoder: &mut FfmpegDecoder, encoded: &[u8], width: u32, hei
     assert_eq!(next_frame(decoder).timestamp_ms, 11);
 }
 
-fn next_frame(decoder: &mut FfmpegDecoder) -> DecodedFrame {
+fn next_frame(decoder: &mut impl FrameDecoder) -> DecodedFrame {
     decoder
         .recv_frame_timeout(Duration::from_secs(5))
         .unwrap()
         .expect("FFmpeg produced no frame while stdin was open")
 }
 
-fn push_first_unit(decoder: &mut FfmpegDecoder, bytes: &[u8]) {
+fn push_first_unit(decoder: &mut impl FrameDecoder, bytes: &[u8]) {
     let picture = bytes
         .windows(4)
         .position(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 5)

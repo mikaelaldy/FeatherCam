@@ -1,17 +1,17 @@
 use super::widgets::*;
 use eframe::egui::{Frame, Ui};
 use feathercam_desktop::{
+    config::{Config, Preset},
     protocol::{CameraCapability, ClientControl},
     transport::{PhoneCapabilities, Receiver},
     vcam::{FrameTransform, Rotation},
 };
 
+#[derive(Default)]
 pub struct Controls {
     last_phone: Option<PhoneCapabilities>,
-    transform: FrameTransform,
     optics: Optics,
     pub blackout: bool,
-    bitrate: f32,
 }
 
 struct Optics {
@@ -34,70 +34,17 @@ impl Default for Optics {
     }
 }
 
-impl Default for Controls {
-    fn default() -> Self {
-        Self {
-            last_phone: None,
-            transform: FrameTransform::default(),
-            optics: Optics::default(),
-            blackout: false,
-            bitrate: 6.0,
-        }
-    }
-}
-
-struct Preset {
-    label: &'static str,
-    width: u32,
-    height: u32,
-    fps: u32,
-    bitrate: f32,
-}
-
-const PRESETS: [Preset; 4] = [
-    Preset {
-        label: "1080p 30",
-        width: 1920,
-        height: 1080,
-        fps: 30,
-        bitrate: 6.0,
-    },
-    Preset {
-        label: "1080p 60",
-        width: 1920,
-        height: 1080,
-        fps: 60,
-        bitrate: 8.0,
-    },
-    Preset {
-        label: "720p 30",
-        width: 1280,
-        height: 720,
-        fps: 30,
-        bitrate: 3.5,
-    },
-    Preset {
-        label: "720p 60",
-        width: 1280,
-        height: 720,
-        fps: 60,
-        bitrate: 5.0,
-    },
-];
-
 impl Controls {
     pub fn reset_phone(&mut self) {
         self.last_phone = None;
         self.optics = Optics::default();
         self.blackout = false;
-        self.bitrate = 6.0;
     }
 
     pub fn synchronize_phone(&mut self, info: Option<&PhoneCapabilities>) {
         if let Some(info) = info
             && self.last_phone.as_ref() != Some(info)
         {
-            self.bitrate = (info.bitrate_kbps as f32 / 1000.0).clamp(2.0, 12.0);
             if self
                 .last_phone
                 .as_ref()
@@ -109,7 +56,13 @@ impl Controls {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, receiver: &Receiver, info: Option<&PhoneCapabilities>) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        receiver: &Receiver,
+        info: Option<&PhoneCapabilities>,
+        settings: &mut Config,
+    ) {
         let active = info.and_then(|info| {
             info.cameras
                 .iter()
@@ -140,11 +93,16 @@ impl Controls {
                                                     body(&camera.label),
                                                 )
                                                 .clicked()
-                                                && camera.id != info.active_camera_id
                                             {
-                                                receiver.send_control(ClientControl::SetCamera {
-                                                    camera_id: camera.id.clone(),
-                                                });
+                                                settings.preferred_camera_id =
+                                                    Some(camera.id.clone());
+                                                if camera.id != info.active_camera_id {
+                                                    receiver.send_control(
+                                                        ClientControl::SetCamera {
+                                                            camera_id: camera.id.clone(),
+                                                        },
+                                                    );
+                                                }
                                             }
                                         }
                                     }
@@ -154,59 +112,50 @@ impl Controls {
                         ui.label(label("Lens"));
                     });
                 });
-                ui.add_enabled_ui(info.is_some(), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(label("Format"));
-                        track(ui, |ui| {
-                            for preset in PRESETS {
-                                let selected = info.is_some_and(|info| {
-                                    (info.width, info.height, info.fps)
-                                        == (preset.width, preset.height, preset.fps)
-                                });
-                                if button(ui, preset.label, ButtonStyle::Segment(selected))
-                                    .clicked()
-                                    && !selected
-                                {
-                                    send_format(
-                                        receiver,
-                                        preset.width,
-                                        preset.height,
-                                        preset.fps,
-                                        preset.bitrate,
-                                    );
+                ui.horizontal(|ui| {
+                    ui.label(label("Format"));
+                    track(ui, |ui| {
+                        for preset in Preset::ALL {
+                            let selected = settings.preset == preset;
+                            if button(ui, preset.label(), ButtonStyle::Segment(selected)).clicked()
+                                && !selected
+                            {
+                                settings.preset = preset;
+                                settings.bitrate_kbps = preset.default_bitrate();
+                                if info.is_some() {
+                                    receiver.send_control(settings.format_command());
                                 }
                             }
-                        });
+                        }
                     });
-                    if slider(ui, "Bitrate", &mut self.bitrate, 2.0..=12.0, 0.1, |value| {
-                        format!("{value:.1} Mbps")
-                    }) && let Some(info) = info
-                    {
-                        send_format(receiver, info.width, info.height, info.fps, self.bitrate);
-                    }
                 });
+                let mut bitrate = settings.bitrate_kbps as f32 / 1000.0;
+                let committed = slider(ui, "Bitrate", &mut bitrate, 2.0..=12.0, 0.1, |value| {
+                    format!("{value:.1} Mbps")
+                });
+                settings.bitrate_kbps = (bitrate * 1000.0).round() as u32;
+                if committed && info.is_some() {
+                    receiver.send_control(settings.format_command());
+                }
 
                 divider(ui);
-                let previous = self.transform;
+                let previous = settings.transform();
+                let mut transform = previous;
                 ui.horizontal(|ui| {
                     heading(ui, "Framing");
                     right(ui, |ui| {
                         track(ui, |ui| {
-                            if button(
-                                ui,
-                                "Mirror H",
-                                ButtonStyle::Segment(self.transform.mirror_h),
-                            )
-                            .clicked()
-                            {
-                                self.transform.mirror_h = !self.transform.mirror_h;
-                            }
-                            if button(ui, "Flip V", ButtonStyle::Segment(self.transform.flip_v))
+                            if button(ui, "Mirror H", ButtonStyle::Segment(transform.mirror_h))
                                 .clicked()
                             {
-                                self.transform.flip_v = !self.transform.flip_v;
+                                transform.mirror_h = !transform.mirror_h;
                             }
-                            let (angle, next) = match self.transform.rotation {
+                            if button(ui, "Flip V", ButtonStyle::Segment(transform.flip_v))
+                                .clicked()
+                            {
+                                transform.flip_v = !transform.flip_v;
+                            }
+                            let (angle, next) = match transform.rotation {
                                 Rotation::Deg0 => ("Rotate 0°", Rotation::Deg90),
                                 Rotation::Deg90 => ("Rotate 90°", Rotation::Deg180),
                                 Rotation::Deg180 => ("Rotate 180°", Rotation::Deg270),
@@ -215,26 +164,40 @@ impl Controls {
                             if button(
                                 ui,
                                 angle,
-                                ButtonStyle::Segment(self.transform.rotation != Rotation::Deg0),
+                                ButtonStyle::Segment(transform.rotation != Rotation::Deg0),
                             )
                             .on_hover_text("Turn the video 90° clockwise")
                             .clicked()
                             {
-                                self.transform.rotation = next;
+                                transform.rotation = next;
                             }
                             if button(ui, "Reset", ButtonStyle::Segment(false)).clicked() {
-                                self.transform = FrameTransform::default();
+                                transform = FrameTransform::default();
                             }
                         })
                     });
                 });
-                if self.transform != previous {
-                    receiver.set_transform(self.transform);
+                if transform != previous {
+                    settings.mirror_h = transform.mirror_h;
+                    settings.flip_v = transform.flip_v;
+                    settings.rotation_deg = match transform.rotation {
+                        Rotation::Deg0 => 0,
+                        Rotation::Deg90 => 90,
+                        Rotation::Deg180 => 180,
+                        Rotation::Deg270 => 270,
+                    };
+                    receiver.set_transform(transform);
                 }
 
                 divider(ui);
                 heading(ui, "Optics & phone");
                 ui.add_enabled_ui(info.is_some(), |ui| self.optics(ui, receiver, active));
+                divider(ui);
+                ui.horizontal(|ui| {
+                    toggle(ui, "Auto-connect", &mut settings.auto_connect);
+                    toggle(ui, "Start in tray", &mut settings.start_minimized)
+                        .on_hover_text("Hide the window in the tray on the next launch");
+                });
             });
     }
 
@@ -306,13 +269,4 @@ impl Controls {
             enabled: self.blackout,
         });
     }
-}
-
-fn send_format(receiver: &Receiver, width: u32, height: u32, fps: u32, bitrate: f32) {
-    receiver.send_control(ClientControl::SetFormat {
-        width,
-        height,
-        fps,
-        bitrate_kbps: (bitrate * 1_000.0).round() as u32,
-    });
 }

@@ -1,6 +1,9 @@
 #![cfg(windows)]
 
 use feathercam_desktop::{
+    decoder::{
+        AutoDecoder, DecoderBackend, FrameDecoder, has_native_decoder, mf::MediaFoundationDecoder,
+    },
     protocol::{ClientControl, Frame, MessageType, ServerControl, read_frame, write_frame},
     transport::{ConnectionState, ConnectionTarget, Receiver},
     vcam::{
@@ -37,6 +40,77 @@ const MAPPING_SIZE: u32 = 66_355_236;
 const INITIAL: (u32, u32) = (64, 48);
 const CHANGED: (u32, u32) = (96, 64);
 const STEP: Duration = Duration::from_millis(33);
+
+#[test]
+fn media_foundation_decodes_annex_b_and_renegotiates_nv12_on_sps_change() {
+    if !native_available() {
+        return;
+    }
+    let mut decoder = MediaFoundationDecoder::new(64, 48).unwrap();
+    assert_live_decode(&mut decoder, (64, 48), u32::MAX);
+    // 4:2:0 permits even dimensions that are not macroblock-aligned.
+    // Changing SPS in-band exercises MFT stream-change handling and cropping.
+    assert_live_decode(&mut decoder, (82, 50), 200);
+    assert!(decoder.reconfigure(0, 50).is_err());
+    decoder.reconfigure(96, 64).unwrap();
+    assert!(decoder.try_recv_frame().unwrap().is_none());
+    assert_live_decode(&mut decoder, (96, 64), 500);
+}
+
+#[test]
+fn auto_decoder_uses_media_foundation_for_live_h264() {
+    if !native_available() {
+        return;
+    }
+    let mut decoder = AutoDecoder::new(64, 48).unwrap();
+    assert_live_decode(&mut decoder, (64, 48), 25);
+    assert_eq!(decoder.backend(), DecoderBackend::MediaFoundation);
+}
+
+fn native_available() -> bool {
+    if has_native_decoder() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("FEATHERCAM_REQUIRE_NATIVE_DECODER").is_none(),
+        "Media Foundation H.264 decoder is required for this test run"
+    );
+    eprintln!("Skipping live native decode because the Windows H.264 decoder is unavailable");
+    false
+}
+
+fn assert_live_decode(decoder: &mut impl FrameDecoder, size: (u32, u32), first_timestamp: u32) {
+    let frames = encode(size);
+    let mut output = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        let timestamp = if index == 0 {
+            1234
+        } else {
+            first_timestamp.wrapping_add((index - 1) as u32 * 33)
+        };
+        decoder.push_nal(&frame.payload, timestamp).unwrap();
+        if let Some(decoded) = decoder
+            .recv_frame_timeout(Duration::from_millis(50))
+            .unwrap()
+        {
+            assert_eq!((decoded.width, decoded.height), size);
+            assert_eq!(decoded.rgba.len(), size.0 as usize * size.1 as usize * 4);
+            assert!(decoded.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255));
+            assert!(
+                decoded
+                    .rgba
+                    .chunks_exact(4)
+                    .any(|pixel| pixel[0].abs_diff(pixel[2]) > 20)
+            );
+            output.push(decoded.timestamp_ms);
+        }
+    }
+    assert!(output.len() >= 2, "no IDR and P-frame output: {output:?}");
+    assert_eq!(
+        &output[..2],
+        &[first_timestamp, first_timestamp.wrapping_add(33)]
+    );
+}
 
 #[test]
 fn loopback_decodes_reconfigures_and_reconnects_without_losing_unity_capture() {

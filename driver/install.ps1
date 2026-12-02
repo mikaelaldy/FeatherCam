@@ -3,7 +3,7 @@ param(
     [switch]$DownloadOnly,
     [switch]$Quiet,
     [ValidateLength(1, 199)]
-    [string]$DeviceName
+    [string]$DeviceName = 'FeatherCam'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,8 +19,7 @@ if (-not $DownloadOnly) {
     }
 }
 
-$customName = $PSBoundParameters.ContainsKey('DeviceName')
-if ($customName -and ([string]::IsNullOrWhiteSpace($DeviceName) -or $DeviceName -match '["\p{Cc}]|\\$|/i:UnityCaptureDevices=')) {
+if ([string]::IsNullOrWhiteSpace($DeviceName) -or $DeviceName -match '["\p{Cc}]|\\$|/i:UnityCaptureDevices=') {
     throw 'DeviceName must contain visible text, avoid quotes, control characters and /i:UnityCaptureDevices=, and cannot end with a backslash.'
 }
 
@@ -64,11 +63,8 @@ $filterClsid = '{5C2CD55C-92AD-4999-8666-912BD3E70010}'
 $propertiesClsid = '{5C2CD55C-92AD-4999-8666-912BD3E70011}'
 $clsidRoot = 'HKLM:\SOFTWARE\Classes\CLSID'
 $regsvr32 = Join-Path $env:SystemRoot 'System32\regsvr32.exe'
-$arguments = '/s "{0}"' -f $dllPath
-if ($customName) {
-    # UnityCapture reads the /i option from the raw command line in DllRegisterServer.
-    $arguments += ' "/i:UnityCaptureName={0}"' -f $DeviceName
-}
+# UnityCapture reads the /i option from the raw command line in DllRegisterServer.
+$arguments = '/s "{0}" "/i:UnityCaptureName={1}"' -f $dllPath, $DeviceName
 
 $process = Start-Process -FilePath $regsvr32 -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
 if ($process.ExitCode -ne 0) {

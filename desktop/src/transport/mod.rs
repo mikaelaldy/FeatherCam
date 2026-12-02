@@ -24,7 +24,7 @@ use std::{
 
 pub const DEFAULT_PORT: u16 = 47470;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TransportMode {
     #[default]
     Usb,
@@ -68,6 +68,7 @@ pub struct Telemetry {
     pub vcam_consumer_connected: bool,
     pub driver_registered: bool,
     pub ffmpeg_available: Option<bool>,
+    pub native_decoder_available: Option<bool>,
     pub adb_available: Option<bool>,
     pub last_error: Option<String>,
 }
@@ -85,6 +86,7 @@ pub struct PhoneCapabilities {
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub telemetry: Telemetry,
+    pub session_id: u64,
     pub capabilities: Option<PhoneCapabilities>,
     pub usb_devices: Vec<UsbDevice>,
     pub wifi_devices: Vec<WifiDevice>,
@@ -98,7 +100,6 @@ struct Shared {
     snapshot: Snapshot,
     queue: queue::FrameQueue,
     transform: FrameTransform,
-    session_id: u64,
     bytes_received: u64,
     frame_published_at: Option<Instant>,
     sink_error: Option<String>,
@@ -119,7 +120,7 @@ impl Shared {
     }
 
     fn end_session(&mut self) {
-        self.session_id = self.session_id.wrapping_add(1);
+        self.snapshot.session_id = self.snapshot.session_id.wrapping_add(1);
         self.queue = queue::FrameQueue::default();
         self.clear_video();
         self.snapshot.capabilities = None;
@@ -179,6 +180,7 @@ impl Receiver {
             }),
             worker("feathercam-mdns", &shared, &stopping, devices::browse_wifi),
             worker("feathercam-check", &shared, &stopping, |shared, _| {
+                let native = crate::decoder::has_native_decoder();
                 let mut command = crate::decoder::ffmpeg_command();
                 #[cfg(windows)]
                 {
@@ -191,7 +193,9 @@ impl Receiver {
                     .stderr(std::process::Stdio::null())
                     .status()
                     .is_ok_and(|status| status.success());
-                shared.lock().unwrap().snapshot.telemetry.ffmpeg_available = Some(available);
+                let mut shared = shared.lock().unwrap();
+                shared.snapshot.telemetry.native_decoder_available = Some(native);
+                shared.snapshot.telemetry.ffmpeg_available = Some(available);
             }),
         ];
         Self {
@@ -234,6 +238,15 @@ impl Receiver {
 
     pub fn set_transform(&self, transform: FrameTransform) {
         self.shared.lock().unwrap().transform = transform;
+    }
+
+    pub fn set_driver_registered(&self, registered: bool) {
+        self.shared
+            .lock()
+            .unwrap()
+            .snapshot
+            .telemetry
+            .driver_registered = registered;
     }
 
     pub fn report_webcam_error(&self, message: String) {

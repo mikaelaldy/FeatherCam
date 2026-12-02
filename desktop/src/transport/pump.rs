@@ -1,6 +1,6 @@
 use super::{ConnectionState, Shared, queue::Packet};
 use crate::{
-    decoder::{DecodedFrame, DecoderError, FfmpegDecoder, FrameDecoder},
+    decoder::{AutoDecoder, DecodedFrame, DecoderError, FrameDecoder},
     vcam::{
         FrameTransform, VirtualCameraSink,
         standby::{StandbyState, standby_frame},
@@ -35,7 +35,7 @@ pub(super) fn run(
             let shared = shared.lock().unwrap();
             (
                 shared.snapshot.telemetry.connection_state,
-                shared.session_id,
+                shared.snapshot.session_id,
                 shared.queue.revision,
                 shared
                     .snapshot
@@ -101,7 +101,7 @@ pub(super) fn run(
 struct Video {
     session: u64,
     revision: Option<u64>,
-    decoder: Option<FfmpegDecoder>,
+    decoder: Option<AutoDecoder>,
     pending: VecDeque<(u32, Instant)>,
     clock: Option<SenderClock>,
     metrics: Option<Metrics>,
@@ -141,7 +141,7 @@ impl Video {
                     self.retry_at = Some(now + Duration::from_secs(1));
                 }
                 let mut shared = shared.lock().unwrap();
-                if shared.session_id == self.session && shared.queue.revision == revision {
+                if shared.snapshot.session_id == self.session && shared.queue.revision == revision {
                     shared.queue.reset(now);
                     if severe {
                         shared.decoder_error = Some(error.to_string());
@@ -155,7 +155,7 @@ impl Video {
         let elapsed = now.saturating_duration_since(metrics.start);
         if elapsed >= Duration::from_secs(1) {
             let mut shared = shared.lock().unwrap();
-            if shared.session_id != self.session {
+            if shared.snapshot.session_id != self.session {
                 return;
             }
             let bytes = shared.bytes_received;
@@ -186,7 +186,7 @@ impl Video {
         let restarting = self.revision != Some(revision) || self.decoder.is_none();
         let (packet, config) = {
             let mut shared = shared.lock().unwrap();
-            if shared.session_id != self.session || shared.queue.revision != revision {
+            if shared.snapshot.session_id != self.session || shared.queue.revision != revision {
                 return Ok(None);
             }
             (
@@ -200,7 +200,7 @@ impl Video {
             }
             match &mut self.decoder {
                 Some(decoder) => decoder.reconfigure(width, height)?,
-                None => self.decoder = Some(FfmpegDecoder::new(width, height)?),
+                None => self.decoder = Some(AutoDecoder::new(width, height)?),
             }
             self.pending.clear();
             self.clock = None;
@@ -250,7 +250,7 @@ impl Video {
         let frame = Arc::new(frame);
         {
             let mut shared = shared.lock().unwrap();
-            if shared.session_id != self.session || shared.queue.revision != revision {
+            if shared.snapshot.session_id != self.session || shared.queue.revision != revision {
                 return;
             }
             let now = Instant::now();

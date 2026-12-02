@@ -263,6 +263,29 @@ pub fn focus(ui: &Ui, response: &Response, radius: u8) {
     }
 }
 
+pub fn toggle(ui: &mut Ui, text: &str, value: &mut bool) -> Response {
+    let response = ui
+        .scope(|ui| {
+            if *value {
+                let widgets = &mut ui.visuals_mut().widgets;
+                for state in [
+                    &mut widgets.inactive,
+                    &mut widgets.hovered,
+                    &mut widgets.active,
+                ] {
+                    state.bg_fill = PRIMARY;
+                    state.weak_bg_fill = PRIMARY;
+                    state.bg_stroke = Stroke::NONE;
+                    state.fg_stroke.color = WHITE;
+                }
+            }
+            ui.checkbox(value, label(text).color(INK))
+        })
+        .inner;
+    focus(ui, &response, 6);
+    response
+}
+
 pub fn track(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(SURFACE)

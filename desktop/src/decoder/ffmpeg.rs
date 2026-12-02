@@ -1,5 +1,7 @@
-use super::{DecodedFrame, DecoderBackend, DecoderError, FrameDecoder};
-use crate::{protocol::MAX_PAYLOAD_LEN, rgba_len};
+use super::{
+    DecodedFrame, DecoderBackend, DecoderError, FrameDecoder, has_coded_picture,
+    validate_dimensions, validate_payload,
+};
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Read, Write},
@@ -13,9 +15,8 @@ use std::{
 };
 
 const INPUT_CAPACITY: usize = 8;
-const MAX_STARTUP_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_STARTUP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PENDING_TIMESTAMPS: usize = 256;
-const MAX_FRAME_BYTES: usize = 3840 * 2160 * 4;
 
 pub(crate) fn ffmpeg_command() -> Command {
     #[cfg(windows)]
@@ -54,10 +55,23 @@ pub struct FfmpegDecoder {
 
 impl FfmpegDecoder {
     pub fn new(width: u32, height: u32) -> Result<Self, DecoderError> {
-        Self::start(width, height, "d3d11va")
+        Self::with_replay(width, height, Vec::new())
     }
 
-    fn start(width: u32, height: u32, accelerator: &str) -> Result<Self, DecoderError> {
+    pub(super) fn with_replay(
+        width: u32,
+        height: u32,
+        replay: Vec<Input>,
+    ) -> Result<Self, DecoderError> {
+        Self::start(width, height, "d3d11va", replay)
+    }
+
+    fn start(
+        width: u32,
+        height: u32,
+        accelerator: &str,
+        replay: Vec<Input>,
+    ) -> Result<Self, DecoderError> {
         let size = FrameSize::new(width, height)?;
         let mut decoder = Self {
             process: None,
@@ -65,23 +79,30 @@ impl FfmpegDecoder {
             backend: DecoderBackend::D3d11va,
             startup: None,
         };
-        decoder.start_preferred(accelerator)?;
+        decoder.start_preferred(accelerator, replay)?;
         Ok(decoder)
     }
 
-    fn start_preferred(&mut self, accelerator: &str) -> Result<(), DecoderError> {
+    fn start_preferred(
+        &mut self,
+        accelerator: &str,
+        replay: Vec<Input>,
+    ) -> Result<(), DecoderError> {
         if cfg!(windows) {
-            match Process::spawn(self.size, Some(accelerator), Vec::new()) {
+            match Process::spawn(self.size, Some(accelerator), replay.clone()) {
                 Ok(process) => {
                     self.process = Some(process);
                     self.backend = DecoderBackend::D3d11va;
-                    self.startup = Some(Startup::default());
+                    self.startup = Some(Startup {
+                        bytes: replay.iter().map(|input| input.bytes.len()).sum(),
+                        inputs: replay,
+                    });
                     return Ok(());
                 }
                 Err(error) => tracing::warn!(%error, "could not start D3D11VA FFmpeg"),
             }
         }
-        self.start_cpu(Vec::new())
+        self.start_cpu(replay)
     }
 
     fn start_cpu(&mut self, replay: Vec<Input>) -> Result<(), DecoderError> {
@@ -130,14 +151,9 @@ impl FfmpegDecoder {
 
 impl FrameDecoder for FfmpegDecoder {
     fn push_nal(&mut self, annex_b: &[u8], timestamp_ms: u32) -> Result<(), DecoderError> {
-        if annex_b.is_empty() || annex_b.len() > MAX_PAYLOAD_LEN {
-            return Err(DecoderError::InvalidPayloadLength(annex_b.len()));
-        }
+        validate_payload(annex_b)?;
         self.recover_if_stopped()?;
-        let mut input = Input {
-            bytes: Arc::from(annex_b),
-            timestamp_ms: has_coded_picture(annex_b).then_some(timestamp_ms),
-        };
+        let mut input = Input::new(annex_b, timestamp_ms);
 
         loop {
             let process = self.process.as_ref().unwrap();
@@ -201,7 +217,7 @@ impl FrameDecoder for FfmpegDecoder {
         if self.backend == DecoderBackend::Cpu {
             self.start_cpu(Vec::new())
         } else {
-            self.start_preferred("d3d11va")
+            self.start_preferred("d3d11va", Vec::new())
         }
     }
 
@@ -211,21 +227,24 @@ impl FrameDecoder for FfmpegDecoder {
 }
 
 #[derive(Clone)]
-struct Input {
-    bytes: Arc<[u8]>,
-    timestamp_ms: Option<u32>,
+pub(super) struct Input {
+    pub(super) bytes: Arc<[u8]>,
+    pub(super) timestamp_ms: Option<u32>,
+}
+
+impl Input {
+    pub(super) fn new(bytes: &[u8], timestamp_ms: u32) -> Self {
+        Self {
+            bytes: Arc::from(bytes),
+            timestamp_ms: has_coded_picture(bytes).then_some(timestamp_ms),
+        }
+    }
 }
 
 #[derive(Default)]
 struct Startup {
     bytes: usize,
     inputs: Vec<Input>,
-}
-
-fn has_coded_picture(annex_b: &[u8]) -> bool {
-    annex_b
-        .windows(4)
-        .any(|bytes| bytes[..3] == [0, 0, 1] && matches!(bytes[3] & 0x1f, 1..=5))
 }
 
 #[derive(Clone, Copy)]
@@ -237,9 +256,7 @@ struct FrameSize {
 
 impl FrameSize {
     fn new(width: u32, height: u32) -> Result<Self, DecoderError> {
-        let bytes = rgba_len(width, height)
-            .filter(|&bytes| bytes <= MAX_FRAME_BYTES)
-            .ok_or(DecoderError::InvalidDimensions { width, height })?;
+        let bytes = validate_dimensions(width, height)?;
         Ok(Self {
             width,
             height,
