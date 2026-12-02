@@ -34,6 +34,6 @@
     <string name="studio_exposure_lock">Exposure lock</string>
     <string name="studio_zoom">Zoom</string>
     <string name="studio_exposure">Exposure compensation</string>
-    <string name="studio_format_aspect">%1$s ? %2$s</string>
+    <string name="studio_format_aspect">%1$s · %2$s</string>
     <string name="studio_starting">Starting</string>
 </resources>
