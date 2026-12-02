@@ -187,34 +187,51 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun buildUi() {
         val root = FrameLayout(this).apply { setBackgroundColor(STUDIO_BG) }
-        val dock = buildDock()
-        content = LinearLayout(this).apply {
+        val landscape = resources.configuration.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val dock = buildDock(landscape)
+        val monitor = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(buildTopBar(), LinearLayout.LayoutParams(-1, dp(52)))
             addView(buildViewfinder(), LinearLayout.LayoutParams(-1, 0, 1f).apply {
                 marginStart = dp(12)
                 marginEnd = dp(12)
             })
             addView(buildMetadata(), LinearLayout.LayoutParams(-1, -2))
-            message = label(BODY_SIZE, INK).apply {
-                background = shape(STUDIO_SURFACE, 10, DANGER)
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-                visibility = View.GONE
-            }
-            addView(message, LinearLayout.LayoutParams(-1, -2).apply {
-                marginStart = dp(12)
-                marginEnd = dp(12)
-                bottomMargin = dp(8)
+        }
+        message = label(BODY_SIZE, INK).apply {
+            background = shape(STUDIO_SURFACE, 6, DANGER)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        val controls = android.widget.ScrollView(this).apply {
+            isFillViewport = landscape
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(message, block(0))
+                addView(dock, block(0))
             })
-            addView(dock, LinearLayout.LayoutParams(-1, -2))
+        }
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(buildTopBar(), LinearLayout.LayoutParams(-1, dp(52)))
+            if (landscape) {
+                addView(row().apply {
+                    gravity = Gravity.TOP
+                    addView(monitor, LinearLayout.LayoutParams(0, -1, 1f))
+                    addView(controls, LinearLayout.LayoutParams(dp(216), -1))
+                }, LinearLayout.LayoutParams(-1, 0, 1f))
+            } else {
+                addView(monitor, LinearLayout.LayoutParams(-1, 0, 1f))
+                addView(controls, LinearLayout.LayoutParams(-1, -2))
+            }
         }
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
 
         blackoutOverlay = BlackoutView(this) { binder?.toggleBlackout() }
         root.addView(blackoutOverlay, FrameLayout.LayoutParams(-1, -1))
         root.setOnApplyWindowInsetsListener { _, insets ->
-            applyStudioInsets(insets, dock)
+            applyStudioInsets(insets, dock, landscape)
             insets
         }
         setContentView(root)
@@ -234,6 +251,106 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         addView(statusText)
+        addView(action(R.string.studio_settings, radius = 6) { showCameraSettings() },
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) })
+    }
+
+    private fun showCameraSettings() {
+        val snapshot = state
+        val cameras = snapshot.availableLenses
+        val active = cameras.firstOrNull { it.id == snapshot.activeCameraId }
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.studio_settings)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton(R.string.studio_connection_help) { _, _ -> showConnectionHelp() }
+        var settingsDialog: android.app.AlertDialog? = null
+        if (snapshot.running && !snapshot.changing && active != null) {
+            val panel = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(8), dp(20), dp(8))
+                addView(action(R.string.studio_choose_lens) {
+                    android.app.AlertDialog.Builder(this@MainActivity)
+                        .setTitle(R.string.studio_choose_lens)
+                        .setSingleChoiceItems(
+                            cameras.map { it.label }.toTypedArray(), cameras.indexOf(active),
+                        ) { picker, index ->
+                            binder?.selectLens(cameras[index].id)
+                            picker.dismiss()
+                            settingsDialog?.dismiss()
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                }, block(0, dp(48)))
+                if (active.hasTorch) cameraSwitch(R.string.studio_torch, snapshot.controls.torch) {
+                    CameraControls(torch = it)
+                }
+                if (active.hasFocusLock) cameraSwitch(R.string.studio_focus_lock, snapshot.controls.afLock) {
+                    CameraControls(afLock = it)
+                }
+                if (active.hasExposureLock) cameraSwitch(R.string.studio_exposure_lock, snapshot.controls.aeLock) {
+                    CameraControls(aeLock = it)
+                }
+                val zoomSteps = ((active.maxZoom - 1f) * 10).toInt()
+                if (zoomSteps > 0) {
+                    cameraSlider(R.string.studio_zoom, 0, zoomSteps, (((snapshot.controls.zoom ?: 1f) - 1f) * 10).toInt()) {
+                        CameraControls(zoom = 1f + it / 10f)
+                    }
+                }
+                active.exposureRange?.takeIf { it.lower < it.upper }?.let { range ->
+                    cameraSlider(R.string.studio_exposure, range.lower, range.upper, snapshot.controls.evComp ?: 0) {
+                        CameraControls(evComp = it)
+                    }
+                }
+            }
+            dialog.setView(android.widget.ScrollView(this).apply { addView(panel) })
+        } else {
+            dialog.setMessage(R.string.studio_settings_camera_unavailable)
+        }
+        settingsDialog = dialog.show()
+    }
+
+    private fun LinearLayout.cameraSwitch(title: Int, checked: Boolean?, change: (Boolean) -> CameraControls) {
+        addView(android.widget.Switch(this@MainActivity).apply {
+            setText(title)
+            minimumHeight = dp(48)
+            isChecked = checked == true
+            setOnCheckedChangeListener { _, value -> binder?.setControls(change(value)) }
+        }, block(4))
+    }
+
+    private fun LinearLayout.cameraSlider(
+        title: Int, low: Int, high: Int, value: Int, change: (Int) -> CameraControls,
+    ) {
+        val caption = label(BODY_SIZE, INK, title)
+        val slider = android.widget.SeekBar(this@MainActivity).apply {
+            id = View.generateViewId()
+            contentDescription = getString(title)
+            minimumHeight = dp(48)
+            max = high - low
+            progress = value.coerceIn(low, high) - low
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(view: android.widget.SeekBar, position: Int, fromUser: Boolean) {
+                    if (fromUser && !view.isPressed) binder?.setControls(change(position + low))
+                }
+
+                override fun onStartTrackingTouch(view: android.widget.SeekBar) = Unit
+
+                override fun onStopTrackingTouch(view: android.widget.SeekBar) {
+                    binder?.setControls(change(view.progress + low))
+                }
+            })
+        }
+        caption.labelFor = slider.id
+        addView(caption, block(8))
+        addView(slider, block(0))
+    }
+
+    private fun showConnectionHelp() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.studio_connection_help)
+            .setMessage(R.string.studio_connection_help_body)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
     }
 
     private fun buildViewfinder() = FrameLayout(this).apply {
@@ -276,7 +393,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         addView(formatLabel)
     }
 
-    private fun buildDock() = LinearLayout(this).apply {
+    private fun buildDock(landscape: Boolean) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
         setBackgroundColor(STUDIO_SURFACE)
@@ -288,11 +405,19 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         flip = action(R.string.studio_flip, icon = R.drawable.ic_flip_lens) { binder?.flipCamera() }
         blackoutButton = action(R.string.studio_blackout, icon = R.drawable.ic_blackout) { binder?.toggleBlackout() }
 
-        val actions = row()
-        actions.addView(flip, LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(10) })
-        actions.addView(startStop, LinearLayout.LayoutParams(0, dp(52), 1.4f).apply { marginEnd = dp(10) })
-        actions.addView(blackoutButton, LinearLayout.LayoutParams(0, dp(52), 1f))
-        addView(actions, block(0))
+        if (landscape) {
+            addView(startStop, block(0, dp(48)))
+            addView(row().apply {
+                addView(flip, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
+                addView(blackoutButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+            }, block(8))
+        } else {
+            addView(row().apply {
+                addView(flip, LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(8) })
+                addView(startStop, LinearLayout.LayoutParams(0, dp(52), 1.4f).apply { marginEnd = dp(8) })
+                addView(blackoutButton, LinearLayout.LayoutParams(0, dp(52), 1f))
+            }, block(0))
+        }
         addView(buildConnectionFooter(), block(12))
     }
 
@@ -302,7 +427,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         addressControl = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(40)
+            minimumHeight = dp(48)
             background = RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), null, shape(ON_FILL, 8))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setOnClickListener { copyAddress() }
@@ -317,7 +442,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             contentDescription = getString(R.string.studio_show_qr)
             setPadding(dp(10), 0, dp(10), 0)
         }
-        addView(qrButton, LinearLayout.LayoutParams(-2, dp(40)))
+        addView(qrButton, LinearLayout.LayoutParams(-2, dp(48)))
     }
 
     private fun topDivider(color: Int) = LayerDrawable(arrayOf(ColorDrawable(color))).apply {
@@ -347,11 +472,24 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             null -> getString(R.string.studio_no_lens)
             else -> lens
         }
-        formatLabel.text = next.format?.let { getString(R.string.studio_format, it.width, it.height, it.fps) }
+        formatLabel.text = next.format?.let {
+            val aspect = when {
+                it.width * 9 == it.height * 16 -> "16:9"
+                it.width * 16 == it.height * 9 -> "9:16"
+                it.width == it.height -> "1:1"
+                else -> null
+            }
+            val format = getString(R.string.studio_format, it.width, it.height, it.fps)
+            if (aspect == null) format else getString(R.string.studio_format_aspect, format, aspect)
+        }
             ?: if (next.running) getString(R.string.studio_format_pending) else ""
         message.text = next.error.orEmpty()
         message.visibility = if (next.error == null) View.GONE else View.VISIBLE
-        statusText.text = if (next.error == null) next.status else getString(R.string.studio_error)
+        statusText.text = when {
+            next.error != null -> getString(R.string.studio_error)
+            startPending || next.changing -> getString(R.string.studio_starting)
+            else -> next.status
+        }
         statusDot.setColor(when {
             next.error != null -> DANGER
             next.connected -> ACCENT
@@ -462,7 +600,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     @Suppress("DEPRECATION")
-    private fun applyStudioInsets(insets: WindowInsets, dock: LinearLayout) {
+    private fun applyStudioInsets(insets: WindowInsets, dock: LinearLayout, landscape: Boolean) {
         val bottom: Int
         if (Build.VERSION.SDK_INT >= 30) {
             val safe = insets.getInsetsIgnoringVisibility(
@@ -486,7 +624,8 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             content.setPadding(left, top, right, 0)
             bottom = legacyBottom
         }
-        dock.setPadding(dp(16), dp(16), dp(16), dp(16) + bottom)
+        if (landscape) content.setPadding(content.paddingLeft, content.paddingTop, content.paddingRight, bottom)
+        dock.setPadding(dp(16), dp(12), dp(16), dp(12) + if (landscape) 0 else bottom)
     }
 
     @Suppress("DEPRECATION")
@@ -549,7 +688,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         try {
             startPending = true
             render(state.copy(error = null))
-            startForegroundService(Intent(this, StreamService::class.java).setAction(StreamService.ACTION_START))
+            val displayRotation = preview.display?.rotation ?: Surface.ROTATION_0
+            startForegroundService(Intent(this, StreamService::class.java)
+                .setAction(StreamService.ACTION_START)
+                .putExtra(StreamService.EXTRA_DISPLAY_ROTATION, displayRotation * 90))
         } catch (error: RuntimeException) {
             startPending = false
             render(state.copy(error = error.message ?: getString(R.string.studio_start_failed)))

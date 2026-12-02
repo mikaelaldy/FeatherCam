@@ -61,6 +61,7 @@ internal object Protocol {
         cameraId: String,
         format: StreamFormat,
         batteryPct: Int,
+        outputRotation: Int? = null,
     ): JSONObject = JSONObject()
         .put("op", "capabilities")
         .put("cameras", JSONArray(cameras.map { camera ->
@@ -70,6 +71,9 @@ internal object Protocol {
                 .put("label", camera.label)
                 .put("max_zoom", camera.maxZoom.toDouble())
                 .put("has_torch", camera.hasTorch)
+                .put("has_focus_lock", camera.hasFocusLock)
+                .put("has_exposure_lock", camera.hasExposureLock)
+                .put("exposure_range", JSONArray(listOf(camera.exposureRange?.lower ?: 0, camera.exposureRange?.upper ?: 0)))
         }))
         .put("active_camera_id", cameraId)
         .put("width", format.width)
@@ -77,6 +81,7 @@ internal object Protocol {
         .put("fps", format.fps)
         .put("bitrate_kbps", format.bitrateKbps)
         .put("battery_pct", batteryPct)
+        .put("output_rotation", outputRotation)
 
     fun parseControl(frame: Frame): Command {
         require(frame.type == CONTROL)
@@ -170,4 +175,7 @@ internal data class CameraCapability(
     val label: String,
     val maxZoom: Float,
     val hasTorch: Boolean,
+    val hasFocusLock: Boolean = false,
+    val hasExposureLock: Boolean = false,
+    val exposureRange: android.util.Range<Int>? = null,
 )

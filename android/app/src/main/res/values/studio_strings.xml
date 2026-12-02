@@ -24,4 +24,16 @@
     <string name="studio_error">Error</string>
     <string name="studio_camera_permission">Allow camera access to start streaming.</string>
     <string name="studio_start_failed">Could not start streaming.</string>
+    <string name="studio_connection_help">Connect</string>
+    <string name="studio_connection_help_body">USB: Enable USB debugging, plug in a data cable, and approve the debugging prompt. Select USB on Windows.\n\nWi-Fi: Put both devices on the same network. Select your phone on Windows, or copy the address from this screen and enter it there.</string>
+    <string name="studio_settings">Settings</string>
+    <string name="studio_settings_camera_unavailable">Start the camera to adjust the lens and image.</string>
+    <string name="studio_choose_lens">Choose lens</string>
+    <string name="studio_torch">Torch</string>
+    <string name="studio_focus_lock">Focus lock</string>
+    <string name="studio_exposure_lock">Exposure lock</string>
+    <string name="studio_zoom">Zoom</string>
+    <string name="studio_exposure">Exposure compensation</string>
+    <string name="studio_format_aspect">%1$s ? %2$s</string>
+    <string name="studio_starting">Starting</string>
 </resources>

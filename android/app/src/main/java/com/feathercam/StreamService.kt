@@ -29,6 +29,7 @@ class StreamService : Service() {
     private var server: StreamServer? = null
     private var discovery: DiscoveryManager? = null
     private var texture: SurfaceTexture? = null
+    private var startingDisplayDegrees = 0
     private var running = false
     private var blackout = false
     private var changing = false
@@ -56,6 +57,9 @@ class StreamService : Service() {
         val previewSize: Size? = null,
         val error: String? = null,
         val format: StreamFormat? = null,
+        val availableLenses: List<CameraCapability> = emptyList(),
+        val activeCameraId: String? = null,
+        val controls: CameraControls = CameraControls(),
     ) {
         val status: String get() = when {
             !running -> "Stopped"
@@ -68,6 +72,7 @@ class StreamService : Service() {
         val cameras: List<CameraCapability>,
         val cameraId: String,
         val format: StreamFormat,
+        val rotation: Int,
     )
 
     private data class Setup(
@@ -98,6 +103,23 @@ class StreamService : Service() {
 
         fun toggleBlackout() {
             worker.post { setBlackout(!blackout) }
+        }
+
+        fun selectLens(id: String) {
+            worker.post {
+                val current = active ?: return@post
+                val lens = lenses.firstOrNull { it.capability.id == id } ?: return@post
+                if (lens != current.lens) executeLocally { change(lens, current.requested, ::localResult) }
+            }
+        }
+
+        fun setControls(changes: CameraControls) {
+            worker.post {
+                executeLocally {
+                    applyControls(changes)
+                    localResult(true, "")
+                }
+            }
         }
 
         fun flipCamera() {
@@ -142,7 +164,11 @@ class StreamService : Service() {
                 } else {
                     startForeground(NOTIFICATION_ID, notice)
                 }
-                worker.post { startStream() }
+                val degrees = intent.getIntExtra(EXTRA_DISPLAY_ROTATION, 0)
+                worker.post {
+                    if (!running && !changing) startingDisplayDegrees = degrees
+                    startStream()
+                }
             } catch (error: SecurityException) {
                 worker.post { failStream("Camera permission is required", error) }
             }
@@ -242,8 +268,7 @@ class StreamService : Service() {
                 }
                 is Command.SetFormat -> change(checkNotNull(active).lens, command.format, ::reply)
                 is Command.SetControl -> {
-                    camera.updateControls(command.controls)
-                    controls = controls.with(command.controls)
+                    applyControls(command.controls)
                     reply(true, "Controls applied")
                 }
                 Command.RequestKeyframe -> {
@@ -259,6 +284,12 @@ class StreamService : Service() {
         } catch (error: Exception) {
             reply(false, error.message ?: "Camera request failed")
         }
+    }
+
+    private fun applyControls(changes: CameraControls) {
+        camera.updateControls(changes)
+        controls = controls.with(changes)
+        publishState()
     }
 
     private fun change(lens: CameraController.Lens, requested: StreamFormat, reply: (Boolean, String) -> Unit) {
@@ -326,7 +357,9 @@ class StreamService : Service() {
                 changing = false
                 controls = values
                 active = setup
-                info = StreamInfo(lenses.map { it.capability }, setup.lens.capability.id, setup.mode.format)
+                val lens = setup.lens
+                val rotation = outputRotation(lens.orientation, startingDisplayDegrees, lens.capability.facing == "front")
+                info = StreamInfo(lenses.map { it.capability }, lens.capability.id, setup.mode.format, rotation)
                 onSuccess()
             }
             if (running && generation == streamGeneration) publishState()
@@ -350,8 +383,8 @@ class StreamService : Service() {
 
     private fun capabilities(): Protocol.Frame {
         val stream = checkNotNull(info)
-        val percent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
-        return Protocol.json(Protocol.capabilities(stream.cameras, stream.cameraId, stream.format, percent))
+        val percent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } ?: 255
+        return Protocol.json(Protocol.capabilities(stream.cameras, stream.cameraId, stream.format, percent, stream.rotation))
     }
 
     private fun setBlackout(enabled: Boolean) {
@@ -415,6 +448,9 @@ class StreamService : Service() {
             lenses.any { it.capability.facing == "back" } && lenses.any { it.capability.facing == "front" },
             lens?.capability?.facing == "front", lens?.orientation ?: 0, previewSize, errorMessage,
             format = active?.mode?.format,
+            availableLenses = lenses.map { it.capability },
+            activeCameraId = lens?.capability?.id,
+            controls = controls,
         )
         val previous = snapshot
         if (next == previous) return
@@ -442,6 +478,7 @@ class StreamService : Service() {
     }
 
     internal companion object {
+        const val EXTRA_DISPLAY_ROTATION = "display_rotation"
         const val ACTION_START = "com.feathercam.START"
         const val ACTION_STOP = "com.feathercam.STOP"
         const val ACTION_STATE = "com.feathercam.STATE"

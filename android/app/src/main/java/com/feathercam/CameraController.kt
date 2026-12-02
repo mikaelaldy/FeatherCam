@@ -88,10 +88,15 @@ internal class CameraController(context: Context, private val handler: Handler) 
             val zoom = if (Build.VERSION.SDK_INT >= 30 && physical == null) {
                 metadata.get(Characteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
             } else null
+            val requestMetadata = if (physical == null) metadata else manager.getCameraCharacteristics(id)
             Lens(CameraCapability(
                 physical ?: id, facing, label,
                 zoom ?: metadata.get(Characteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f,
                 metadata.get(Characteristics.FLASH_INFO_AVAILABLE) == true,
+                requestMetadata.get(Characteristics.CONTROL_AF_AVAILABLE_MODES)
+                    ?.contains(Request.CONTROL_AF_MODE_AUTO) == true,
+                requestMetadata.get(Characteristics.CONTROL_AE_LOCK_AVAILABLE) == true,
+                requestMetadata.get(Characteristics.CONTROL_AE_COMPENSATION_RANGE),
             ), id, physical, metadata)
         }
     }

@@ -7,6 +7,15 @@ import org.junit.Test
 
 class PreviewTransformTest {
     @Test
+    fun mapsSensorAndDisplayOrientationToClockwiseOutputRotation() {
+        for ((display, expected) in listOf(0 to 90, 90 to 0, 180 to 270, 270 to 180)) {
+            assertEquals(expected, outputRotation(90, display, frontFacing = false))
+            assertEquals(expected, outputRotation(270, display, frontFacing = true))
+        }
+        assertEquals(0, outputRotation(0, 0, frontFacing = false))
+    }
+
+    @Test
     fun portraitKeepsBothLensesUprightAndCropsWidth() {
         assertCrop(360, 720, 0, listOf(
             Point(-22.5f, 0f), Point(382.5f, 0f), Point(382.5f, 720f), Point(-22.5f, 720f),

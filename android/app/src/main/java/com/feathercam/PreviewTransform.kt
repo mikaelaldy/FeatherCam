@@ -43,3 +43,9 @@ internal fun previewTransform(
         0f, 0f, 1f,
     )
 }
+
+internal fun outputRotation(sensorDegrees: Int, displayDegrees: Int, frontFacing: Boolean): Int {
+    // Camera2 describes front-facing sensor angles counterclockwise. Windows rotates clockwise.
+    val sensorClockwise = if (frontFacing) -sensorDegrees else sensorDegrees
+    return Math.floorMod(sensorClockwise - displayDegrees, 360)
+}
