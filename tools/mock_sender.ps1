@@ -2,7 +2,9 @@ param(
     [ValidateRange(1, 65535)][int]$Port = 47470,
     [ValidateRange(16, 3840)][int]$Width = 1920,
     [ValidateRange(16, 2160)][int]$Height = 1080,
-    [ValidateRange(1, 60)][int]$Fps = 30
+    [ValidateRange(1, 60)][int]$Fps = 30,
+    [ValidateSet(0, 90, 180, 270)][int]$OutputRotation = 0,
+    [ValidateRange(0, 3600)][int]$DisconnectAfterSeconds = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,7 +69,8 @@ function Write-Capabilities([IO.Stream]$Stream, [hashtable]$Settings) {
         height = $Settings.height
         fps = $Settings.fps
         bitrate_kbps = $Settings.bitrate
-        battery_pct = 84
+        battery_pct = 255
+        output_rotation = $OutputRotation
     }
 }
 
@@ -195,7 +198,8 @@ function Receive-Control([IO.Stream]$Stream, [string]$Incoming, [hashtable]$Sett
     $Incoming
 }
 
-function Invoke-Client([Net.Sockets.TcpClient]$Client) {
+function Invoke-Client([Net.Sockets.TcpClient]$Client, [int]$DisconnectAfter) {
+    $connectedFor = [Diagnostics.Stopwatch]::StartNew()
     $Client.NoDelay = $true
     $Client.SendTimeout = 1000
     $stream = $Client.GetStream()
@@ -210,6 +214,7 @@ function Invoke-Client([Net.Sockets.TcpClient]$Client) {
     try {
         Write-Capabilities $stream $settings
         while ($true) {
+            if ($DisconnectAfter -gt 0 -and $connectedFor.Elapsed.TotalSeconds -ge $DisconnectAfter) { break }
             if ($stream.DataAvailable) {
                 $bytes = $stream.Read($controlBuffer, 0, $controlBuffer.Length)
                 if (!$bytes) { break }
@@ -269,7 +274,9 @@ try {
         }
         $client = $listener.AcceptTcpClient()
         try {
-            Invoke-Client $client
+            $disconnect = $DisconnectAfterSeconds
+            $DisconnectAfterSeconds = 0
+            Invoke-Client $client $disconnect
         } catch {
             Write-Warning "Client ended: $($_.Exception.Message)"
             $client.Dispose()
