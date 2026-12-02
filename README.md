@@ -21,7 +21,7 @@ FeatherCam turns an Android phone into a DirectShow webcam on Windows 10 and 11.
 ## What's new in v0.2.0
 
 - Windows Media Foundation provides hardware H.264 decoding on standard Windows 10 and 11 without an FFmpeg install. FeatherCam falls back to FFmpeg when Media Foundation is unavailable, including stripped Windows LTSC and N installations with missing media components.
-- Click **Install driver** inside FeatherCam to register the webcam under the name **FeatherCam**.
+- The Windows installer registers the **FeatherCam** virtual webcam. Portable users can register it from the app with **Install driver**.
 - FeatherCam saves your settings to `%APPDATA%\FeatherCam\config.json`. Turn on **Auto-connect** to reuse your last connection and **Start in tray** to launch without opening the main window.
 
 ## Highlights
@@ -38,21 +38,15 @@ FeatherCam turns an Android phone into a DirectShow webcam on Windows 10 and 11.
 
 > Need a full walkthrough with USB Debugging steps, OBS/Zoom tips, and troubleshooting? Read **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)**.
 
-### 1. Prerequisites on Windows
+### 1. Install FeatherCam on Windows
 
-Download and extract `FeatherCam-windows-x64.zip` from [GitHub Releases](https://github.com/mikaelaldy/FeatherCam/releases). For USB streaming, install `adb` with `scoop install adb`. For Windows builds without Media Foundation, install the FFmpeg fallback with `scoop install ffmpeg`.
+Download **`FeatherCam-Setup-x64.exe` (1-click installer)** and run it. With the default options, Setup installs FeatherCam, adds it to the Start menu, and registers the **FeatherCam** virtual webcam offline. [GitHub Releases](https://github.com/mikaelaldy/FeatherCam/releases)
 
-### 2. Register the Virtual Webcam Driver (One-Time)
+For the portable option, download **`FeatherCam-windows-x64-portable.zip`** from the same release and extract it. Open `feathercam.exe`, click **Install driver**, and approve the Windows prompt.
 
-Open `feathercam.exe`, click **Install driver**, and approve the Windows prompt. You can also run the bundled installer from an Administrator PowerShell in the FeatherCam folder.
+Reopen any video apps that were running when you registered the webcam. To use USB streaming, install `adb` with `scoop install adb`. If Windows lacks Media Foundation, install the fallback with `scoop install ffmpeg`.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\driver\install.ps1
-```
-
-Restart any apps that were open during installation so they pick up **FeatherCam**. To remove the driver, run `.\driver\uninstall.ps1` as Administrator.
-
-### 3. Install the Android App
+### 2. Install the Android App
 
 Download `FeatherCam-android.apk` from [GitHub Releases](https://github.com/mikaelaldy/FeatherCam/releases). Transfer the R8-minified release APK to your Android 8.0+ phone and tap it to install, or use `adb` with USB debugging enabled.
 
@@ -60,7 +54,7 @@ Download `FeatherCam-android.apk` from [GitHub Releases](https://github.com/mika
 adb install -r .\FeatherCam-android.apk
 ```
 
-### 4. Connect and Stream
+### 3. Connect and Stream
 1. Open **FeatherCam** on your phone and tap **Start camera**.
 2. Launch **FeatherCam** on Windows (`feathercam.exe`).
 3. Choose **USB** (with USB Debugging enabled) or **Wi-Fi** (pick your phone from the discovered list or enter its `IP:47470`), then click **Connect**.
@@ -97,6 +91,7 @@ adb install -r .\FeatherCam-android.apk
 | `desktop/` | Rust desktop app (`protocol`, `decoder`, `vcam`, `transport`, `ui` + system tray) |
 | `android/` | Minimal native Kotlin Gradle project (`Camera2`, `MediaCodec`, `StreamService`, `MainActivity`) |
 | `driver/` | PowerShell install/uninstall scripts for `UnityCaptureFilter64.dll` |
+| `installer/` | Inno Setup script and [local build instructions](installer/README.md) |
 | `tools/` | `mock_sender.ps1` — local `ffmpeg` H.264 test sender for testing desktop without a phone |
 | `assets/logo/` | Master PNG and multi-size Windows ICO brand icons |
 | `docs/` | User tutorial ([GETTING-STARTED.md](docs/GETTING-STARTED.md)) and design specification |

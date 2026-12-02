@@ -1,4 +1,5 @@
 /driver/bin/
+/dist/
 /desktop/target/
 /android/.gradle/
 /android/build/

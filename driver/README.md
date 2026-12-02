@@ -16,6 +16,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\driver\install.ps1 -Device
 powershell -NoProfile -ExecutionPolicy Bypass -File .\driver\uninstall.ps1
 ```
 
-Select **Unity Video Capture** in your 64-bit camera app, or the name you supplied with `-DeviceName`. Restart Chrome or Edge after the first install so it picks up the camera. Use `-Quiet` on either script to suppress success output.
+Select **FeatherCam** in your 64-bit camera app, or the name you supplied with `-DeviceName`. Restart Chrome or Edge after the first install so it picks up the camera. Use `-Quiet` on either script to suppress success output. The Windows installer passes `-Offline` to require the bundled DLL.
 
-Keep `driver\bin\UnityCaptureFilter64.dll` in place while the camera is registered. If it went missing, restore it with `-DownloadOnly` before uninstalling. If the hash check fails, move the file aside and download a fresh copy. Unity Capture shares its x64 COM classes across installations, and its uninstaller removes additional x64 Unity Capture devices too.
+Keep `driver\bin\UnityCaptureFilter64.dll` in place while the camera is registered. If it went missing, restore it with `-DownloadOnly` before uninstalling. If the hash check fails, move the file aside and download a fresh copy. Unity Capture shares its x64 COM classes across installations. When this copy owns the registration, the uninstaller also removes additional x64 Unity Capture devices.

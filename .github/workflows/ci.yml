@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
 
 concurrency:
@@ -54,6 +54,10 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
+      - name: Build Windows installer
+        working-directory: .
+        run: .\installer\Build-Installer.ps1 -InstallCompiler
+
   android:
     name: Android (Kotlin + Gradle)
     runs-on: ubuntu-latest
@@ -100,7 +104,7 @@ jobs:
       - name: Parse PowerShell scripts
         shell: powershell
         run: |
-          $files = @(Get-ChildItem driver\*.ps1, tools\*.ps1)
+          $files = @(Get-ChildItem driver\*.ps1, installer\*.ps1, tools\*.ps1)
           foreach ($f in $files) {
             $tokens = $null
             $errors = $null

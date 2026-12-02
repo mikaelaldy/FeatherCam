@@ -6,7 +6,11 @@ This guide covers FeatherCam v0.2.0 on Windows 10 or 11 and Android 8.0 or later
 
 ## 1. One-Time Windows Setup
 
-Download `FeatherCam-windows-x64.zip` from [GitHub Releases](https://github.com/mikaelaldy/FeatherCam/releases) and extract it before opening `feathercam.exe`.
+Download **`FeatherCam-Setup-x64.exe` (1-click installer)**, run it, and approve the Windows prompt. With the default options, Setup installs FeatherCam, adds it to the Start menu, and registers the **FeatherCam** virtual webcam offline. [GitHub Releases](https://github.com/mikaelaldy/FeatherCam/releases)
+
+For the portable option, download **`FeatherCam-windows-x64-portable.zip`** from the same release and extract it. Open `feathercam.exe`, click **Install driver**, and approve the Windows prompt.
+
+Reopen OBS, Zoom, Discord, or your browser if it was open when the webcam was registered.
 
 ### FFmpeg fallback
 
@@ -29,17 +33,15 @@ For USB streaming, install Android Platform Tools (`adb`). Wi-Fi streaming requi
 scoop install adb
 ```
 
-### Register the Virtual Webcam Driver
+### Manage the virtual webcam driver manually
 
-Open `feathercam.exe`, click **Install driver**, and approve the Windows prompt. The installer registers the virtual webcam as **FeatherCam**. Restart OBS, Zoom, Discord, or your browser if it was open during installation.
-
-You can also run the bundled installer from an Administrator PowerShell in the FeatherCam folder.
+If you skipped driver registration in Setup, click **Install driver** in FeatherCam or run this command from an Administrator PowerShell in the FeatherCam folder.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\driver\install.ps1
 ```
 
-To unregister the virtual webcam at any time, run `driver\uninstall.ps1` in an Administrator PowerShell window.
+Uninstall FeatherCam from Windows Settings to remove the app and its webcam registration. For the portable version, run `driver\uninstall.ps1` as Administrator before deleting the extracted folder.
 
 ---
 

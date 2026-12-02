@@ -3,7 +3,8 @@ param(
     [switch]$DownloadOnly,
     [switch]$Quiet,
     [ValidateLength(1, 199)]
-    [string]$DeviceName = 'FeatherCam'
+    [string]$DeviceName = 'FeatherCam',
+    [switch]$Offline
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +36,9 @@ if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
         throw "SHA256 mismatch for '$dllPath'. Move the file aside and rerun install.ps1 to download the pinned DLL."
     }
 } else {
+    if ($Offline) {
+        throw "Missing bundled DLL '$dllPath'."
+    }
     New-Item -ItemType Directory -Path $binDir -Force | Out-Null
     $downloadPath = Join-Path $binDir ([guid]::NewGuid().ToString() + '.tmp')
     try {
