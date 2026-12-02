@@ -22,11 +22,11 @@ FeatherCam turns an Android phone into a DirectShow webcam on Windows 10 and 11.
 
 The image shows a running Windows build connected to the local mock sender. See [before and after screenshots and test results](docs/VALIDATION.md).
 
-## What's new in v0.2.0
+## What's new in v0.3.0
 
-- Windows Media Foundation provides hardware H.264 decoding on standard Windows 10 and 11 without an FFmpeg install. FeatherCam falls back to FFmpeg when Media Foundation is unavailable, including stripped Windows LTSC and N installations with missing media components.
-- The Windows installer registers the **FeatherCam** virtual webcam. Portable users can register it from the app with **Install driver**.
-- FeatherCam saves your settings to `%APPDATA%\FeatherCam\config.json`. Turn on **Auto-connect** to reuse your last connection and **Start in tray** to launch without opening the main window.
+- The Android viewfinder adapts when you turn the phone. Camera settings and connection instructions are available beside or below the preview.
+- The Windows studio can send portrait video inside a padded landscape frame. Choose native 9:16 when your recording app accepts portrait dimensions.
+- Minimize keeps FeatherCam on the Windows taskbar. Open the FeatherCam menu to check for updates or quit.
 
 ## Highlights
 
