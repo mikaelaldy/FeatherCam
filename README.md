@@ -49,7 +49,7 @@ Download **`FeatherCam-Setup-x64.exe` (1-click installer)** and run it. With the
 
 For the portable option, download **`FeatherCam-windows-x64-portable.zip`** from the same release and extract it. Open `feathercam.exe`, click **Install driver**, and approve the Windows prompt.
 
-Reopen any video apps that were running when you registered the webcam. To use USB streaming, install `adb` with `scoop install adb`. If Windows lacks Media Foundation, install the fallback with `scoop install ffmpeg`.
+Reopen any video apps that were running when you registered the webcam. If Windows lacks Media Foundation, install the fallback with `scoop install ffmpeg`.
 
 ### 2. Install the Android App
 
@@ -62,8 +62,12 @@ adb install -r .\FeatherCam-android.apk
 ### 3. Connect and Stream
 1. Open **FeatherCam** on your phone and tap **Start camera**.
 2. Launch **FeatherCam** on Windows (`feathercam.exe`).
-3. Choose **USB** (with USB Debugging enabled) or **Wi-Fi** (pick your phone from the discovered list or enter its `IP:47470`), then click **Connect**.
+3. Select a connection mode, then click **Connect**.
+   - **USB** requires Android Platform Tools (`adb`) on the PC. With Scoop, run `scoop install adb`. On the phone, enable **USB debugging** in **Developer options**, connect with a data-capable USB cable, and tap **Allow** on the *“Allow USB debugging?”* prompt. Select your phone in FeatherCam.
+   - **Wi-Fi** requires neither USB debugging nor `adb`. Put both devices on the same local network, then select your phone or enter its `IP:47470`.
 4. In OBS Studio, Zoom, Discord, or your browser, select **FeatherCam**.
+
+For USB mode, FeatherCam automatically checks `PATH`, `%ANDROID_HOME%\platform-tools`, `%ANDROID_SDK_ROOT%\platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools`, and the `apps\adb\current\platform-tools` and `apps\android-clt\current\platform-tools` folders under `%USERPROFILE%\scoop` or `%SCOOP%`.
 
 ## Architecture
 
@@ -75,7 +79,7 @@ adb install -r .\FeatherCam-android.apk
   MediaCodec Hardware H.264 Encoder (low-latency, no B-frames)
      │
      ▼  9-Byte Framed Binary + JSON Control Stream (TCP port 47470)
-     ├── USB:   desktop auto-runs `adb forward tcp:47470 tcp:47470`
+     ├── USB:   adb forward from a temporary Windows port to phone port 47470
      └── Wi-Fi: mDNS (`_feathercam._tcp`) discovery or direct IP:port
      │
      ▼
@@ -88,6 +92,8 @@ adb install -r .\FeatherCam-android.apk
      ├──► UnityCaptureSink (Named Shared Memory → FeatherCam DirectShow Webcam)
      └──► egui / eframe Studio UI + Windows System Tray
 ```
+
+For USB, FeatherCam asks ADB to assign an ephemeral local port (`tcp:0`) and forwards it to `tcp:47470` on the phone. If an older ADB client rejects automatic port assignment, FeatherCam tries local port `47470`.
 
 ### Repository Structure
 

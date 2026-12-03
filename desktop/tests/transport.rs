@@ -42,6 +42,34 @@ const CHANGED: (u32, u32) = (96, 64);
 const STEP: Duration = Duration::from_millis(33);
 
 #[test]
+fn tcp_connection_waits_for_phone_capabilities() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let receiver = Receiver::start(None, false);
+    receiver.connect(ConnectionTarget::Manual(listener.local_addr().unwrap()));
+    let mut stream = wait_for("desktop TCP connection", || {
+        listener.accept().ok().map(|(s, _)| s)
+    });
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let request = read_frame(&mut stream).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<ClientControl>(&request.payload).unwrap(),
+        ClientControl::GetCapabilities
+    );
+    assert_eq!(
+        receiver.snapshot().telemetry.connection_state,
+        ConnectionState::Connecting
+    );
+    capabilities(&mut stream, INITIAL).unwrap();
+    wait_for("completed protocol handshake", || {
+        (receiver.snapshot().telemetry.connection_state == ConnectionState::Connected).then_some(())
+    });
+}
+
+#[test]
 fn media_foundation_decodes_annex_b_and_renegotiates_nv12_on_sps_change() {
     if !native_available() {
         return;
@@ -134,18 +162,25 @@ fn connected_video_holds_the_preview_through_jitter_and_recovers_after_a_stall()
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
-    for command in [
-        ClientControl::GetCapabilities,
-        ClientControl::RequestKeyframe,
-    ] {
+    let request = read_frame(&mut stream).unwrap().unwrap();
+    assert_eq!(request.msg_type, MessageType::ControlJson);
+    assert_eq!(
+        serde_json::from_slice::<ClientControl>(&request.payload).unwrap(),
+        ClientControl::GetCapabilities
+    );
+    capabilities(&mut stream, INITIAL).unwrap();
+    wait_for("initial keyframe request after handshake", || {
         let request = read_frame(&mut stream).unwrap().unwrap();
-        assert_eq!(request.msg_type, MessageType::ControlJson);
+        if request.msg_type == MessageType::Heartbeat {
+            write_frame(&mut stream, &request).unwrap();
+            return None;
+        }
         assert_eq!(
             serde_json::from_slice::<ClientControl>(&request.payload).unwrap(),
-            command
+            ClientControl::RequestKeyframe
         );
-    }
-    capabilities(&mut stream, INITIAL).unwrap();
+        Some(())
+    });
     let mut delta = frames[2].clone();
     delta.timestamp_ms = 33;
     let sent_at = Instant::now();
@@ -323,9 +358,9 @@ fn loopback_decodes_reconfigures_and_reconnects_without_losing_unity_capture() {
             .recv_timeout(Duration::from_secs(2))
             .expect("no heartbeat to drop");
         let detected_at = observed_close
-            .recv_timeout(Duration::from_secs(3))
+            .recv_timeout(Duration::from_secs(9))
             .expect("heartbeat timeout did not close the peer");
-        assert!(detected_at.duration_since(missed_at) < Duration::from_secs(3));
+        assert!(detected_at.duration_since(missed_at) < Duration::from_secs(9));
         wait_for("reconnecting state", || {
             (receiver.snapshot().telemetry.connection_state == ConnectionState::Reconnecting)
                 .then_some(())
@@ -488,7 +523,9 @@ fn serve(
         let mut sequence = u32::MAX - 150;
         let mut frames = initial;
         while !done.load(Ordering::Relaxed) && !exit.load(Ordering::Relaxed) {
-            if ready.load(Ordering::Relaxed) {
+            if ready.load(Ordering::Relaxed)
+                && (reconnect || !ignore_heartbeats.load(Ordering::Relaxed))
+            {
                 let mut wire = writer.lock().unwrap();
                 if reconfigure.swap(false, Ordering::Relaxed) {
                     if capabilities(&mut wire, CHANGED).is_err() {

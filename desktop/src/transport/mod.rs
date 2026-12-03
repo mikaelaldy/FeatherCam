@@ -13,6 +13,7 @@ use crate::{
 use std::{
     collections::VecDeque,
     net::SocketAddr,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -104,9 +105,11 @@ pub struct Snapshot {
     pub session_id: u64,
     pub capabilities: Option<PhoneCapabilities>,
     pub usb_devices: Vec<UsbDevice>,
+    pub adb_path: Option<PathBuf>,
     pub wifi_devices: Vec<WifiDevice>,
     pub usb_error: Option<String>,
     pub wifi_error: Option<String>,
+    pub connection_error: Option<String>,
     pub preview: Option<Arc<DecodedFrame>>,
 }
 
@@ -124,7 +127,7 @@ struct Shared {
     decoder_error: Option<String>,
     phone_error: Option<String>,
     pings: VecDeque<(u32, Instant)>,
-    last_pong: Option<Instant>,
+    last_peer_activity: Option<Instant>,
     rtt: Option<Duration>,
 }
 
@@ -146,7 +149,7 @@ impl Shared {
         self.snapshot.telemetry.bitrate_mbps = 0.0;
         self.bytes_received = 0;
         self.pings.clear();
-        self.last_pong = None;
+        self.last_peer_activity = None;
         self.rtt = None;
         self.decoder_error = None;
         self.phone_error = None;
@@ -192,9 +195,12 @@ impl Receiver {
                     pump::run(&shared, &stopping, sink);
                 },
             ),
-            worker("feathercam-usb", &shared, &stopping, move |shared, _| {
-                devices::scan_usb(&shared, refresh);
-            }),
+            worker(
+                "feathercam-usb",
+                &shared,
+                &stopping,
+                move |shared, stopping| devices::scan_usb(&shared, &stopping, refresh),
+            ),
             worker("feathercam-mdns", &shared, &stopping, devices::browse_wifi),
             worker("feathercam-check", &shared, &stopping, |shared, _| {
                 let native = crate::decoder::has_native_decoder();
@@ -227,11 +233,15 @@ impl Receiver {
     pub fn snapshot(&self) -> Snapshot {
         let state = self.shared.lock().unwrap();
         let mut snapshot = state.snapshot.clone();
-        snapshot.telemetry.last_error = state
+        snapshot.connection_error = state
             .network_error
             .as_ref()
             .or(state.decoder_error.as_ref())
             .or(state.phone_error.as_ref())
+            .cloned();
+        snapshot.telemetry.last_error = snapshot
+            .connection_error
+            .as_ref()
             .or(state.sink_error.as_ref())
             .cloned();
         snapshot

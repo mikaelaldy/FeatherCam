@@ -1,5 +1,7 @@
-use super::{ConnectionState, ConnectionTarget, Intent, PhoneCapabilities, Shared, devices};
-use crate::protocol::{self, ClientControl, Frame, MessageType, ServerControl};
+use super::{
+    ConnectionState, ConnectionTarget, Intent, PhoneCapabilities, Shared, TransportMode, devices,
+};
+use crate::protocol::{self, ClientControl, Frame, MessageType, ProtocolError, ServerControl};
 use std::{
     io::{self, BufReader},
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream},
@@ -14,8 +16,11 @@ use std::{
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
-const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
+const PEER_TIMEOUT: Duration = Duration::from_secs(8);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(30);
+const USB_WAITING: &str = "USB connected. Open FeatherCam on your phone and tap Start camera.";
 
 pub(super) fn supervise(shared: &Mutex<Shared>, stopping: &AtomicBool, intents: &Receiver<Intent>) {
     let mut target = None;
@@ -27,15 +32,18 @@ pub(super) fn supervise(shared: &Mutex<Shared>, stopping: &AtomicBool, intents: 
         {
             let result = connect(shared, endpoint, &mut forwarded);
             let (intent, error) = match result {
-                Ok(stream) => run_session(shared, stopping, intents, stream),
+                Ok(stream) => run_session(shared, stopping, intents, stream, endpoint.mode()),
                 Err(error) => (None, Some(error.to_string())),
             };
             if let Some(intent) = intent {
                 apply_intent(shared, &mut target, intent);
-                remove_forward(&mut forwarded);
+                forwarded.take();
                 retry_at = Instant::now();
             } else {
                 let mut shared = shared.lock().unwrap();
+                if shared.network_error != error {
+                    tracing::warn!(target = ?endpoint, reason = ?error, "Connection interrupted");
+                }
                 shared.end_session();
                 shared.snapshot.telemetry.connection_state = ConnectionState::Reconnecting;
                 shared.network_error = error;
@@ -58,16 +66,9 @@ pub(super) fn supervise(shared: &Mutex<Shared>, stopping: &AtomicBool, intents: 
             },
         };
         if apply_intent(shared, &mut target, intent) {
-            remove_forward(&mut forwarded);
+            forwarded.take();
             retry_at = Instant::now();
         }
-    }
-    remove_forward(&mut forwarded);
-}
-
-fn remove_forward(forwarded: &mut Option<String>) {
-    if let Some(serial) = forwarded.take() {
-        devices::remove_forward(&serial);
     }
 }
 
@@ -79,12 +80,14 @@ fn apply_intent(
     let mut shared = shared.lock().unwrap();
     match intent {
         Intent::Connect(endpoint) => {
+            tracing::info!(target = ?endpoint, "Connecting to phone");
             shared.end_session();
             shared.snapshot.telemetry.connection_state = ConnectionState::Connecting;
             shared.snapshot.telemetry.transport_mode = endpoint.mode();
             *target = Some(endpoint);
         }
         Intent::Disconnect => {
+            tracing::info!("Disconnect requested");
             shared.end_session();
             shared.snapshot.telemetry.connection_state = ConnectionState::Disconnected;
             *target = None;
@@ -98,7 +101,7 @@ fn apply_intent(
 fn connect(
     shared: &Mutex<Shared>,
     target: &ConnectionTarget,
-    forwarded: &mut Option<String>,
+    forwarded: &mut Option<devices::Forward>,
 ) -> io::Result<TcpStream> {
     let addresses = match target {
         ConnectionTarget::Usb(serial) => {
@@ -109,18 +112,29 @@ fn connect(
                     "Install ADB to use USB.",
                 ));
             }
-            if !status
+            match status
                 .usb_devices
                 .iter()
-                .any(|device| device.serial == *serial && device.is_ready())
+                .find(|device| device.serial == *serial)
             {
-                return Err(io::Error::other(
-                    "Plug in the phone and allow USB debugging.",
-                ));
+                Some(device) if device.is_ready() => {}
+                other => {
+                    forwarded.take();
+                    let message = status
+                        .usb_error
+                        .as_deref()
+                        .or_else(|| other.map(devices::UsbDevice::guidance))
+                        .unwrap_or("Plug in the phone and allow USB debugging.");
+                    return Err(io::Error::other(message));
+                }
             }
-            devices::forward(serial)?;
-            *forwarded = Some(serial.clone());
-            vec![SocketAddr::from((Ipv4Addr::LOCALHOST, super::DEFAULT_PORT))]
+            if forwarded.is_none() {
+                *forwarded = Some(devices::Forward::open(serial)?);
+            }
+            vec![SocketAddr::from((
+                Ipv4Addr::LOCALHOST,
+                forwarded.as_ref().unwrap().port,
+            ))]
         }
         ConnectionTarget::Discovered(id) => shared
             .lock()
@@ -143,12 +157,13 @@ fn connect(
         match TcpStream::connect_timeout(&address, remaining.min(Duration::from_millis(450))) {
             Ok(stream) => {
                 stream.set_nodelay(true)?;
-                stream.set_write_timeout(Some(Duration::from_millis(400)))?;
+                stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
                 return Ok(stream);
             }
             Err(error) => failure = error,
         }
     }
+    forwarded.take();
     Err(io::Error::new(
         failure.kind(),
         format!("Could not reach the phone. {failure}"),
@@ -160,20 +175,18 @@ fn run_session(
     stopping: &AtomicBool,
     intents: &Receiver<Intent>,
     stream: TcpStream,
+    mode: TransportMode,
 ) -> (Option<Intent>, Option<String>) {
     let start = Instant::now();
-    {
-        let mut shared = shared.lock().unwrap();
-        shared.snapshot.telemetry.connection_state = ConnectionState::Connected;
-        shared.network_error = None;
-        shared.queue.reset(start);
-    }
     let failure = Mutex::new(None);
     let (controls, outgoing) = mpsc::sync_channel(24);
     let closed = AtomicBool::new(false);
     let close = |reason: io::Result<()>| {
         if !closed.swap(true, Ordering::AcqRel) {
-            *failure.lock().unwrap() = reason.err().map(|error| error.to_string());
+            *failure.lock().unwrap() = reason.err().map(|error| {
+                let ready = shared.lock().unwrap().snapshot.capabilities.is_some();
+                session_error(mode, ready, error)
+            });
             let _ = stream.shutdown(Shutdown::Both);
         }
     };
@@ -194,6 +207,9 @@ fn run_session(
         while !closed.load(Ordering::Acquire) && !stopping.load(Ordering::Relaxed) {
             match intents.recv_timeout(POLL) {
                 Ok(Intent::Control(command)) => {
+                    if shared.lock().unwrap().snapshot.capabilities.is_none() {
+                        continue;
+                    }
                     if controls.try_send(command).is_err() {
                         shared.lock().unwrap().phone_error =
                             Some("Phone controls are busy. Try again.".into());
@@ -213,9 +229,37 @@ fn run_session(
     (intent, failure.into_inner().unwrap())
 }
 
+fn session_error(mode: TransportMode, ready: bool, error: io::Error) -> String {
+    if !ready
+        && matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::WouldBlock
+        )
+    {
+        return match mode {
+            TransportMode::Usb => USB_WAITING.into(),
+            TransportMode::Wifi => "FeatherCam did not answer. Check that the phone is streaming and the address is correct.".into(),
+        };
+    }
+    error.to_string()
+}
+
+fn protocol_error(error: ProtocolError) -> io::Error {
+    match error {
+        ProtocolError::Io(error) => error,
+        ProtocolError::Truncated(_) => io::Error::new(io::ErrorKind::UnexpectedEof, error),
+        _ => io::Error::new(io::ErrorKind::InvalidData, error),
+    }
+}
+
 fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(64 * 1024, stream);
-    while let Some(frame) = protocol::read_frame(&mut reader).map_err(io::Error::other)? {
+    while let Some(frame) = protocol::read_frame(&mut reader).map_err(protocol_error)? {
         let now = Instant::now();
         let mut shared = shared.lock().unwrap();
         match frame.msg_type {
@@ -226,7 +270,7 @@ fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
                     .position(|(timestamp, _)| *timestamp == frame.timestamp_ms)
                 {
                     let (_, sent) = shared.pings.remove(index).unwrap();
-                    shared.last_pong = Some(now);
+                    shared.last_peer_activity = Some(now);
                     shared.rtt = Some(now.duration_since(sent));
                 }
             }
@@ -242,6 +286,18 @@ fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
                     battery_pct,
                     output_rotation,
                 }) => {
+                    if !(2..=4096).contains(&width)
+                        || !(2..=4096).contains(&height)
+                        || width % 2 != 0
+                        || height % 2 != 0
+                        || !(1..=60).contains(&fps)
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "The phone reported an invalid video format.",
+                        ));
+                    }
+                    let first = shared.snapshot.capabilities.is_none();
                     let changed = shared.snapshot.capabilities.as_ref().is_some_and(|old| {
                         (
                             old.width,
@@ -266,9 +322,17 @@ fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
                     });
                     shared.snapshot.telemetry.battery_pct =
                         (battery_pct <= 100).then_some(battery_pct);
+                    shared.last_peer_activity = Some(now);
+                    if first {
+                        tracing::info!(mode = ?shared.snapshot.telemetry.transport_mode, width, height, fps, "Phone handshake completed");
+                        shared.snapshot.telemetry.connection_state = ConnectionState::Connected;
+                        shared.network_error = None;
+                    }
                 }
                 Ok(ServerControl::Status { ok, message }) => {
+                    shared.last_peer_activity = Some(now);
                     if !ok {
+                        tracing::warn!(%message, "Phone reported an error");
                         shared.phone_error = Some(message);
                     }
                 }
@@ -277,6 +341,10 @@ fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
                 }
             },
             _ => {
+                if frame.payload.is_empty() {
+                    continue;
+                }
+                shared.last_peer_activity = Some(now);
                 shared.bytes_received += frame.payload.len() as u64;
                 shared.queue.store(frame, now);
             }
@@ -297,13 +365,18 @@ fn write_loop(
 ) -> io::Result<()> {
     let mut next_ping = start;
     let mut next_status = start + Duration::from_secs(15);
+    let mut requested_initial_keyframe = false;
     send_control(stream, start, &ClientControl::GetCapabilities)?;
-    send_control(stream, start, &ClientControl::RequestKeyframe)?;
     while !closed.load(Ordering::Relaxed) {
         let now = Instant::now();
         let (ping, request_keyframe, peer_deadline) = {
             let mut shared = shared.lock().unwrap();
-            let peer_deadline = shared.last_pong.unwrap_or(start) + PEER_TIMEOUT;
+            let ready = shared.snapshot.capabilities.is_some();
+            let peer_deadline = if ready {
+                shared.last_peer_activity.unwrap_or(start) + PEER_TIMEOUT
+            } else {
+                start + HANDSHAKE_TIMEOUT
+            };
             if now >= peer_deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -323,13 +396,16 @@ fn write_loop(
                     payload: Vec::new(),
                 }
             });
-            (ping, shared.queue.needs_keyframe(now), peer_deadline)
+            let request_keyframe =
+                ready && (!requested_initial_keyframe || shared.queue.needs_keyframe(now));
+            requested_initial_keyframe |= request_keyframe;
+            (ping, request_keyframe, peer_deadline)
         };
-        if let Some(ping) = ping {
-            protocol::write_frame(&mut stream, &ping).map_err(io::Error::other)?;
-        }
         if request_keyframe {
             send_control(stream, start, &ClientControl::RequestKeyframe)?;
+        }
+        if let Some(ping) = ping {
+            protocol::write_frame(&mut stream, &ping).map_err(protocol_error)?;
         }
         if now >= next_status {
             send_control(stream, start, &ClientControl::GetCapabilities)?;
@@ -359,5 +435,91 @@ fn send_control(mut stream: &TcpStream, start: Instant, control: &ClientControl)
             payload,
         },
     )
-    .map_err(io::Error::other)
+    .map_err(protocol_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn half_open_usb_forward_explains_how_to_start_the_camera() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let desktop = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        desktop.set_write_timeout(Some(WRITE_TIMEOUT)).unwrap();
+        let (mut forward, _) = listener.accept().unwrap();
+        forward
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let shared = Mutex::new(Shared::default());
+        shared.lock().unwrap().snapshot.telemetry.connection_state = ConnectionState::Connecting;
+        let (_sender, intents) = mpsc::channel();
+        let state = &shared;
+        thread::scope(|scope| {
+            let session = scope.spawn(move || {
+                run_session(
+                    state,
+                    &AtomicBool::new(false),
+                    &intents,
+                    desktop,
+                    TransportMode::Usb,
+                )
+            });
+            let request = protocol::read_frame(&mut forward).unwrap().unwrap();
+            assert_eq!(request.msg_type, MessageType::ControlJson);
+            assert_eq!(
+                shared.lock().unwrap().snapshot.telemetry.connection_state,
+                ConnectionState::Connecting
+            );
+            drop(forward);
+            let (intent, error) = session.join().unwrap();
+            assert!(intent.is_none());
+            assert_eq!(error.as_deref(), Some(USB_WAITING));
+            assert!(shared.lock().unwrap().snapshot.capabilities.is_none());
+        });
+    }
+
+    #[test]
+    fn incoming_video_and_controls_refresh_peer_liveness_without_a_pong() {
+        for (msg_type, payload) in [
+            (MessageType::H264Delta, vec![1]),
+            (
+                MessageType::ControlJson,
+                serde_json::to_vec(&ServerControl::Status {
+                    ok: true,
+                    message: "Camera ready".into(),
+                })
+                .unwrap(),
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let desktop = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut phone, _) = listener.accept().unwrap();
+            protocol::write_frame(
+                &mut phone,
+                &Frame {
+                    msg_type,
+                    timestamp_ms: 1,
+                    payload,
+                },
+            )
+            .unwrap();
+            phone.shutdown(Shutdown::Write).unwrap();
+            let shared = Mutex::new(Shared::default());
+            let before = Instant::now();
+            assert_eq!(
+                read_loop(&shared, &desktop).unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+            let shared = shared.lock().unwrap();
+            assert!(
+                shared
+                    .last_peer_activity
+                    .is_some_and(|updated| updated >= before)
+            );
+            assert!(shared.rtt.is_none());
+            assert!(shared.snapshot.capabilities.is_none());
+        }
+    }
 }

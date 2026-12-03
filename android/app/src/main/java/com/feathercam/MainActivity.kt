@@ -38,6 +38,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.TextUtils
 import android.text.style.ImageSpan
 import android.view.GestureDetector
 import android.view.Gravity
@@ -64,6 +65,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var previewEmpty: LinearLayout
     private lateinit var previewTitle: TextView
     private lateinit var previewHint: TextView
+    private lateinit var previewGuide: Button
     private lateinit var lensLabel: TextView
     private lateinit var formatLabel: TextView
     private lateinit var startStop: Button
@@ -88,6 +90,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private val networks = linkedMapOf<Network, String>()
     private val connectivity get() = getSystemService(ConnectivityManager::class.java)
     private val displays get() = getSystemService(DisplayManager::class.java)
+    @Suppress("DEPRECATION")
+    private val appVersion by lazy {
+        getString(R.string.studio_app_version, packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
+    }
 
     private val displayUpdates = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
@@ -215,7 +221,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(buildTopBar(), LinearLayout.LayoutParams(-1, dp(52)))
+            addView(buildTopBar(), LinearLayout.LayoutParams(-1, -2))
             if (landscape) {
                 addView(row().apply {
                     gravity = Gravity.TOP
@@ -239,21 +245,43 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun buildTopBar() = row().apply {
-        setPadding(dp(16), 0, dp(16), 0)
-        addView(label(18f, INK, R.string.app_name).apply {
-            typeface = semibold()
-            letterSpacing = -0.015f
+        minimumHeight = dp(52)
+        setPadding(dp(12), 0, dp(12), 0)
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(18f, INK, R.string.app_name).apply {
+                typeface = semibold()
+                letterSpacing = -0.015f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            addView(row().apply {
+                addView(View(this@MainActivity).apply {
+                    background = statusDot
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) })
+                statusText = label(LABEL_SIZE, MUTED).apply {
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                addView(statusText)
+            })
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-        addView(View(this@MainActivity).apply {
-            background = statusDot
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
-        statusText = label(LABEL_SIZE, MUTED).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        val guide = action(R.string.studio_guide, radius = 6) {
+            showSetupGuide()
+        }.apply {
+            minimumWidth = dp(48)
+            setPadding(dp(8), 0, dp(8), 0)
         }
-        addView(statusText)
-        addView(action(R.string.studio_settings, radius = 6) { showCameraSettings() },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) })
+        val settings = action(R.string.studio_settings, radius = 6) {
+            showCameraSettings()
+        }.apply {
+            minimumWidth = dp(48)
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        addView(guide, LinearLayout.LayoutParams(-2, -2))
+        addView(settings, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
     }
 
     private fun showCameraSettings() {
@@ -262,13 +290,23 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         val active = cameras.firstOrNull { it.id == snapshot.activeCameraId }
         val dialog = android.app.AlertDialog.Builder(this)
             .setTitle(R.string.studio_settings)
-            .setPositiveButton(android.R.string.ok, null)
-            .setNeutralButton(R.string.studio_connection_help) { _, _ -> showConnectionHelp() }
-        var settingsDialog: android.app.AlertDialog? = null
-        if (snapshot.running && !snapshot.changing && active != null) {
-            val panel = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(20), dp(8), dp(20), dp(8))
+            .setPositiveButton(R.string.studio_close, null)
+            .create()
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), 0, dp(24), dp(8))
+            addView(label(LABEL_SIZE, MUTED).apply { text = appVersion }, block(0))
+            addView(row().apply {
+                addView(action(R.string.studio_setup_guide) {
+                    dialog.dismiss()
+                    showSetupGuide()
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+                addView(action(R.string.studio_diagnostics) {
+                    dialog.dismiss()
+                    showDiagnostics()
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }, block(12))
+            if (snapshot.running && !snapshot.changing && active != null) {
                 addView(action(R.string.studio_choose_lens) {
                     android.app.AlertDialog.Builder(this@MainActivity)
                         .setTitle(R.string.studio_choose_lens)
@@ -277,11 +315,11 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                         ) { picker, index ->
                             binder?.selectLens(cameras[index].id)
                             picker.dismiss()
-                            settingsDialog?.dismiss()
+                            dialog.dismiss()
                         }
                         .setNegativeButton(android.R.string.cancel, null)
                         .show()
-                }, block(0, dp(48)))
+                }, block(12))
                 if (active.hasTorch) cameraSwitch(R.string.studio_torch, snapshot.controls.torch) {
                     CameraControls(torch = it)
                 }
@@ -302,12 +340,12 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                         CameraControls(evComp = it)
                     }
                 }
+            } else {
+                addView(label(BODY_SIZE, MUTED, R.string.studio_settings_camera_unavailable), block(12))
             }
-            dialog.setView(android.widget.ScrollView(this).apply { addView(panel) })
-        } else {
-            dialog.setMessage(R.string.studio_settings_camera_unavailable)
         }
-        settingsDialog = dialog.show()
+        dialog.setView(ScrollView(this).apply { addView(panel) })
+        dialog.show()
     }
 
     private fun LinearLayout.cameraSwitch(title: Int, checked: Boolean?, change: (Boolean) -> CameraControls) {
@@ -346,12 +384,132 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         addView(slider, block(0))
     }
 
-    private fun showConnectionHelp() {
+    private enum class GuidePage(val title: Int, val sections: List<Pair<Int, Int>>) {
+        USB(R.string.studio_guide_usb, listOf(
+            R.string.studio_guide_phone to R.string.studio_guide_usb_phone,
+            R.string.studio_guide_windows to R.string.studio_guide_usb_windows,
+            R.string.studio_guide_connect to R.string.studio_guide_usb_connect,
+        )),
+        WIFI(R.string.studio_guide_wifi, listOf(
+            R.string.studio_guide_phone to R.string.studio_guide_wifi_phone,
+            R.string.studio_guide_windows to R.string.studio_guide_wifi_windows,
+        )),
+        WEBCAM(R.string.studio_guide_tips, listOf(
+            R.string.studio_guide_select_camera to R.string.studio_guide_webcam,
+            R.string.studio_blackout to R.string.studio_guide_blackout,
+            R.string.studio_guide_adjust_camera to R.string.studio_guide_controls,
+        )),
+    }
+
+    private fun showSetupGuide() {
+        val dialog = Dialog(this).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setTitle(R.string.studio_setup_guide)
+        }
+        val instructions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply { addView(instructions) }
+        val tabs = row().apply {
+            background = shape(STUDIO_BG, 8)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+        val buttons = mutableListOf<Button>()
+        fun showPage(page: GuidePage) {
+            instructions.removeAllViews()
+            page.sections.forEachIndexed { index, (title, details) ->
+                instructions.addView(label(BODY_SIZE, INK, title).apply {
+                    typeface = semibold()
+                    if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+                }, block(if (index == 0) 0 else 12))
+                instructions.addView(label(BODY_SIZE, INK, details), block(4))
+            }
+            for ((index, button) in buttons.withIndex()) {
+                val selected = index == page.ordinal
+                button.isSelected = selected
+                button.background = actionBackground(if (selected) STUDIO_RAISED else STUDIO_BG, 6)
+                button.setTextColor(if (selected) INK else MUTED)
+            }
+            scroll.scrollTo(0, 0)
+        }
+        for (page in GuidePage.entries) {
+            val tab = action(page.title, radius = 6) { showPage(page) }.apply {
+                textSize = LABEL_SIZE
+            }
+            tabs.addView(tab, LinearLayout.LayoutParams(0, -2, 1f))
+            buttons.add(tab)
+        }
+        showPage(GuidePage.USB)
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = shape(STUDIO_SURFACE, 12, STUDIO_BORDER)
+            addView(row().apply {
+                addView(label(18f, INK, R.string.studio_setup_guide).apply {
+                    typeface = semibold()
+                    if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(label(LABEL_SIZE, MUTED).apply { text = appVersion },
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            }, block(0))
+            addView(tabs, block(12))
+            addView(scroll, LinearLayout.LayoutParams(-1, -2, 1f).apply { topMargin = dp(12) })
+            addView(row().apply {
+                addView(action(R.string.studio_diagnostics) {
+                    dialog.dismiss()
+                    showDiagnostics()
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+                addView(action(R.string.studio_close) { dialog.dismiss() },
+                    LinearLayout.LayoutParams(0, -2, 1f))
+            }, block(12))
+        }
+        dialog.setContentView(panel)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.64f)
+        }
+        dialog.show()
+        val safeWidth = content.width - content.paddingLeft - content.paddingRight
+        dialog.window?.setLayout(minOf(safeWidth - dp(24), dp(440)), -2)
+    }
+
+    private fun showDiagnostics() {
+        val snapshot = state
+        val report = buildString {
+            appendLine("${getString(R.string.app_name)} $appVersion")
+            appendLine(getString(R.string.studio_diagnostics_device, Build.MODEL, Build.VERSION.RELEASE))
+            appendLine(getString(R.string.studio_diagnostics_connection, snapshot.status))
+            appendLine(getString(R.string.studio_diagnostics_encoder, snapshot.encoderBackend
+                ?: getString(R.string.studio_diagnostics_encoder_idle)))
+            snapshot.error?.let { appendLine(getString(R.string.studio_diagnostics_error, it)) }
+            appendLine()
+            appendLine(getString(R.string.studio_diagnostics_recent))
+            val recent = Diagnostics.recent()
+            if (recent.isEmpty()) appendLine(getString(R.string.studio_diagnostics_empty))
+            recent.forEach { appendLine(it) }
+        }
+        val content = android.widget.ScrollView(this).apply {
+            addView(label(BODY_SIZE, INK).apply {
+                text = report
+                setTextIsSelectable(true)
+                setPadding(dp(24), dp(12), dp(24), dp(12))
+            })
+        }
         android.app.AlertDialog.Builder(this)
-            .setTitle(R.string.studio_connection_help)
-            .setMessage(R.string.studio_connection_help_body)
-            .setPositiveButton(android.R.string.ok, null)
-            .show()
+            .setTitle(R.string.studio_diagnostics)
+            .setView(content)
+            .setPositiveButton(R.string.studio_close, null)
+            .setNeutralButton(R.string.studio_copy_diagnostics, null)
+            .show().also { dialog ->
+                dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                        ClipData.newPlainText(getString(R.string.studio_diagnostics), report),
+                    )
+                    if (Build.VERSION.SDK_INT < 33) {
+                        android.widget.Toast.makeText(this, R.string.studio_copied, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
     }
 
     private fun buildViewfinder() = FrameLayout(this).apply {
@@ -380,6 +538,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         previewEmpty.addView(previewTitle)
         previewEmpty.addView(previewHint, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        previewGuide = action(R.string.studio_how_to_connect) { showSetupGuide() }.apply {
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        previewEmpty.addView(previewGuide, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
         addView(previewEmpty, FrameLayout.LayoutParams(-1, -1))
     }
 
@@ -407,7 +569,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         blackoutButton = action(R.string.studio_blackout, icon = R.drawable.ic_blackout) { binder?.toggleBlackout() }
 
         if (landscape) {
-            addView(startStop, block(0, dp(48)))
+            addView(startStop, block(0, 48))
             addView(row().apply {
                 addView(flip, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
                 addView(blackoutButton, LinearLayout.LayoutParams(0, dp(48), 1f))
@@ -435,7 +597,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         address = label(BODY_SIZE, INK).apply { fontFeatureSettings = "tnum" }
         addressControl.addView(address)
-        addressControl.addView(label(LABEL_SIZE, MUTED, R.string.studio_connection_hint))
+        addressControl.addView(label(LABEL_SIZE, MUTED, R.string.studio_wifi_address))
         addView(addressControl, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(12) })
         qrButton = action(R.string.studio_qr, icon = R.drawable.ic_qr, radius = 8) {
             if (qrDialog == null) showQrSheet() else qrDialog?.dismiss()
@@ -466,7 +628,9 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             !next.running -> R.string.studio_camera_ready
             else -> R.string.studio_preview_unavailable
         })
-        previewHint.visibility = if (next.running || startPending) View.GONE else View.VISIBLE
+        val showSetup = !next.running && !next.changing && !startPending
+        previewHint.visibility = if (showSetup) View.VISIBLE else View.GONE
+        previewGuide.visibility = previewHint.visibility
         previewEmpty.visibility = if (next.previewSize == null) View.VISIBLE else View.GONE
         lensLabel.text = when (val lens = next.lensLabel) {
             "Back Wide" -> getString(R.string.studio_back_wide)
@@ -771,7 +935,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         letterSpacing = 0f
         typeface = if (primary) semibold() else Typeface.create("sans-serif-medium", Typeface.NORMAL)
         minHeight = 0
-        minimumHeight = 0
+        minimumHeight = dp(48)
         minWidth = 0
         minimumWidth = 0
         setPadding(0, 0, 0, 0)
@@ -784,14 +948,15 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun actionBackground(fill: Int, radius: Int = 10): RippleDrawable {
         val base = shape(fill, radius)
+        val neutral = fill != PRIMARY && fill != DANGER
         val border = if (fill == STUDIO_RAISED) STUDIO_BORDER else Color.TRANSPARENT
-        val focus = if (fill == STUDIO_RAISED) PRIMARY else ON_FILL
+        val focus = if (neutral) PRIMARY else ON_FILL
         val hover = if (fill == PRIMARY) PRIMARY_HOVER else focus
         base.setStroke(dp(1), ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_hovered), intArrayOf()),
             intArrayOf(focus, hover, border),
         ))
-        val rippleColor = if (fill == STUDIO_RAISED) 0x26FFFFFF else 0x26000000
+        val rippleColor = if (neutral) 0x26FFFFFF else 0x26000000
         return RippleDrawable(ColorStateList.valueOf(rippleColor), base, null)
     }
 

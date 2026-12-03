@@ -22,6 +22,7 @@ internal class DiscoveryManager(context: Context) {
             override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
             override fun onRegistrationFailed(info: NsdServiceInfo, error: Int) {
                 Log.w("FeatherCam", "mDNS registration failed ($error)")
+                Diagnostics.record("Wi-Fi discovery registration failed ($error)")
             }
             override fun onUnregistrationFailed(info: NsdServiceInfo, error: Int) {
                 Log.w("FeatherCam", "mDNS unregistration failed ($error)")
@@ -29,7 +30,10 @@ internal class DiscoveryManager(context: Context) {
         }
         listener = registration
         runCatching { manager.registerService(service, NsdManager.PROTOCOL_DNS_SD, registration) }
-            .onFailure { Log.w("FeatherCam", "Could not start mDNS discovery", it) }
+            .onFailure {
+                Log.w("FeatherCam", "Could not start mDNS discovery", it)
+                Diagnostics.record("Could not start Wi-Fi discovery", it)
+            }
     }
 
     fun close() {

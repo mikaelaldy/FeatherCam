@@ -28,6 +28,7 @@ internal class CameraController(context: Context, private val handler: Handler) 
     private var device: CameraDevice? = null
     private var closing: CameraDevice? = null
     private var opening = false
+    private var openRequest = 0
     private var session: CameraCaptureSession? = null
     private var controls = CameraControls()
     private var revision = 0
@@ -89,7 +90,7 @@ internal class CameraController(context: Context, private val handler: Handler) 
                 metadata.get(Characteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
             } else null
             val requestMetadata = if (physical == null) metadata else manager.getCameraCharacteristics(id)
-            Lens(CameraCapability(
+            val lens = Lens(CameraCapability(
                 physical ?: id, facing, label,
                 zoom ?: metadata.get(Characteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f,
                 metadata.get(Characteristics.FLASH_INFO_AVAILABLE) == true,
@@ -98,6 +99,13 @@ internal class CameraController(context: Context, private val handler: Handler) 
                 requestMetadata.get(Characteristics.CONTROL_AE_LOCK_AVAILABLE) == true,
                 requestMetadata.get(Characteristics.CONTROL_AE_COMPENSATION_RANGE),
             ), id, physical, metadata)
+            val formats = listOf(1920 to 1080, 1280 to 720, 1080 to 1920, 720 to 1280).flatMap { (width, height) ->
+                listOf(30, 60).mapNotNull { fps ->
+                    val requested = StreamFormat(width, height, fps, 6000)
+                    runCatching { mode(lens, requested).format }.getOrNull()?.takeIf { it.fps == fps }
+                }
+            }
+            lens.copy(capability = lens.capability.copy(supportedFormats = formats))
         }
     }
 
@@ -195,25 +203,31 @@ internal class CameraController(context: Context, private val handler: Handler) 
 
     @SuppressLint("MissingPermission")
     private fun open(capture: Capture) {
+        val request = ++openRequest
         opening = true
         try {
             manager.openCamera(capture.lens.deviceId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    if (request != openRequest) {
+                        camera.close()
+                        return
+                    }
                     opening = false
                     device = camera
                     if (stream == null) closeDevice() else reconcile()
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
-                    deviceFailed(camera, "Camera disconnected")
+                    if (request == openRequest) deviceFailed(camera, "Camera disconnected")
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
-                    deviceFailed(camera, "Camera unavailable (error $error)")
+                    if (request == openRequest) deviceFailed(camera, "Camera unavailable (error $error)")
                 }
 
                 override fun onClosed(camera: CameraDevice) {
-                    if (closing === camera) closing = null
+                    if (closing !== camera) return
+                    closing = null
                     if (stream != null) reconcile() else finishWhenClosed()
                 }
             }, handler)
@@ -225,7 +239,7 @@ internal class CameraController(context: Context, private val handler: Handler) 
     }
 
     private fun deviceFailed(camera: CameraDevice, message: String) {
-        if (closing === camera) return
+        if (!opening && device !== camera) return
         opening = false
         if (device === camera) device = null
         closing = camera
@@ -281,6 +295,7 @@ internal class CameraController(context: Context, private val handler: Handler) 
 
     private fun retrySession(camera: CameraDevice, capture: Capture, hadPreview: Boolean, error: Exception) {
         if (hadPreview) {
+            Diagnostics.record("Camera preview unavailable. Retrying the encoder surface alone.", error)
             closeSession()
             createSession(camera, capture, withPreview = false)
         } else {

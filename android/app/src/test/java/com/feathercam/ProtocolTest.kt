@@ -79,7 +79,8 @@ class ProtocolTest {
 
     @Test fun serializesServerControlsAsUtf8() {
         val capabilities = Protocol.capabilities(
-            listOf(CameraCapability("3", "back", "Téléphoto", 8f, true)),
+            listOf(CameraCapability("3", "back", "Téléphoto", 8f, true,
+                supportedFormats = listOf(StreamFormat(1280, 720, 60, 5000)))),
             "3", StreamFormat(1280, 720, 60, 5000), 84,
         )
         val message = roundTripJson(capabilities)
@@ -88,6 +89,9 @@ class ProtocolTest {
         assertEquals(84, message.getInt("battery_pct"))
         assertEquals(5000, message.getInt("bitrate_kbps"))
         assertEquals("Téléphoto", message.getJSONArray("cameras").getJSONObject(0).getString("label"))
+        val mode = message.getJSONArray("cameras").getJSONObject(0)
+            .getJSONArray("supported_formats").getJSONArray(0)
+        assertEquals(listOf(1280, 720, 60), (0 until mode.length()).map { mode.getInt(it) })
         val status = roundTripJson(Protocol.status(false, "Torch unavailable"))
         assertEquals("status", status.getString("op"))
         assertFalse(status.getBoolean("ok"))

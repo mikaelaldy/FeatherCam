@@ -1,6 +1,5 @@
 package com.feathercam
 
-import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.IOException
@@ -13,9 +12,9 @@ import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
 internal class StreamServer(
-    private val capabilities: () -> Protocol.Frame,
+    private val capabilities: () -> Protocol.Frame?,
     private val onConnectionChanged: () -> Unit,
-    private val onCommand: (Peer, Command) -> Unit,
+    private val onCommand: (Peer, Command) -> Boolean,
     private val onError: (IOException) -> Unit,
 ) {
     private val lock = Any()
@@ -25,16 +24,20 @@ internal class StreamServer(
 
     val connected: Boolean get() = synchronized(lock) { peer != null }
 
-    fun start() {
+    fun start(port: Int = Protocol.PORT): Int {
         val server = ServerSocket()
         try {
             server.reuseAddress = true
-            server.bind(InetSocketAddress(Protocol.PORT))
-        } catch (error: IOException) {
+            server.bind(InetSocketAddress(port))
+            synchronized(lock) {
+                check(listener == null) { "Server is already running" }
+                listener = server
+            }
+        } catch (error: Exception) {
             server.close()
             throw error
         }
-        synchronized(lock) { listener = server }
+        val localPort = server.localPort
         thread(name = "FeatherCam accept", isDaemon = true) {
             try {
                 while (!server.isClosed) accept(server, server.accept())
@@ -42,6 +45,7 @@ internal class StreamServer(
                 if (!server.isClosed) onError(error)
             }
         }
+        return localPort
     }
 
     private fun accept(server: ServerSocket, socket: Socket) {
@@ -49,7 +53,9 @@ internal class StreamServer(
             socket.tcpNoDelay = true
             socket.sendBufferSize = 256 * 1024
             socket.keepAlive = true
+            socket.soTimeout = 15_000
         } catch (error: IOException) {
+            Diagnostics.record("Could not configure desktop socket", error)
             runCatching { socket.close() }
             return
         }
@@ -61,11 +67,14 @@ internal class StreamServer(
             }
             val displaced = peer
             peer = client
-            client.offerPriority(capabilities())
+            runCatching(capabilities).onFailure {
+                Diagnostics.record("Could not prepare initial capabilities", it)
+            }.getOrNull()?.let(client::offerPriority)
             client.resetVideo(config)
             displaced
         }
         previous?.close()
+        Diagnostics.record(if (previous == null) "Desktop socket connected" else "Desktop socket replaced")
         onConnectionChanged()
         thread(name = "FeatherCam receive", isDaemon = true) { read(client) }
         thread(name = "FeatherCam send", isDaemon = true) { write(client) }
@@ -109,18 +118,30 @@ internal class StreamServer(
         runPeer(client) {
             val input = BufferedInputStream(client.socket.getInputStream())
             while (true) {
-                val frame = Protocol.read(input) ?: break
+                val frame = Protocol.read(input) ?: throw IOException("Desktop closed the connection")
                 when (frame.type) {
                     Protocol.HEARTBEAT -> client.offerPriority(Protocol.pong(frame))
                     Protocol.CONTROL -> {
                         val command = try {
                             Protocol.parseControl(frame)
                         } catch (error: Exception) {
-                            client.offerPriority(Protocol.json(Protocol.status(false, "Invalid control: ${error.message}")))
+                            Diagnostics.record("Invalid desktop control", error)
+                            client.offerPriority(Protocol.json(Protocol.status(false, "Invalid control. ${error.message.orEmpty().take(300)}")))
                             continue
                         }
                         if (!client.pendingCommands.tryAcquire()) throw IOException("Too many queued controls")
-                        onCommand(client, command)
+                        val posted = try {
+                            onCommand(client, command)
+                        } catch (error: RuntimeException) {
+                            client.pendingCommands.release()
+                            Diagnostics.record("Could not dispatch desktop control", error)
+                            client.offerPriority(Protocol.json(Protocol.status(false, "Could not apply phone control")))
+                            continue
+                        }
+                        if (!posted) {
+                            client.pendingCommands.release()
+                            throw IOException("Camera service is stopping")
+                        }
                     }
                     else -> throw IOException("Unexpected message type ${frame.type}")
                 }
@@ -142,8 +163,8 @@ internal class StreamServer(
     private inline fun runPeer(client: Peer, action: () -> Unit) {
         try {
             action()
-        } catch (error: IOException) {
-            if (isCurrent(client)) Log.d("FeatherCam", "Desktop disconnected", error)
+        } catch (error: Exception) {
+            if (isCurrent(client)) Diagnostics.record("Desktop socket disconnected", error)
         } finally {
             client.close()
             val removed = synchronized(lock) {
@@ -181,10 +202,14 @@ internal class StreamServer(
                     false
                 }
             }
-            if (overflow) close()
+            if (overflow) {
+                Diagnostics.record("Closing desktop socket. Control queue is full.")
+                close()
+            }
         }
 
         fun resetVideo(frame: Protocol.Frame?) = lock.withLock {
+            if (closed) return@withLock
             video.clear()
             waitingForIdr = true
             config = frame

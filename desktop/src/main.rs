@@ -14,6 +14,8 @@ fn main() -> eframe::Result {
         return Ok(());
     };
 
+    feathercam_desktop::diagnostics::init();
+
     eframe::run_native(
         "FeatherCam",
         eframe::NativeOptions {

@@ -50,6 +50,8 @@ pub struct CameraCapability {
     pub has_exposure_lock: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure_range: Option<[i32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_formats: Option<Vec<[u32; 3]>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.3.1"
+  #define AppVersion "0.3.2"
 #endif
 
 #define WindowsPowerShell "{sys}\WindowsPowerShell\v1.0\powershell.exe"

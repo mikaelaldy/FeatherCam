@@ -1,5 +1,8 @@
 pub mod config;
 pub mod decoder;
+pub mod diagnostics;
+#[cfg(windows)]
+mod process;
 pub mod protocol;
 pub mod transport;
 pub mod vcam;

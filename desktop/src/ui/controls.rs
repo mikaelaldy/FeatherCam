@@ -143,12 +143,15 @@ impl Controls {
                 .default_open(true)
                 .show(ui, |ui| {
                     ui.add_enabled_ui(info.is_some(), |ui| self.optics(ui, receiver, active));
-                });
+                })
+                .header_response
+                .on_hover_text("Adjust the active phone lens, zoom, exposure, and screen");
             divider(ui);
             ui.horizontal(|ui| {
-                toggle(ui, "Auto-connect", &mut settings.auto_connect);
+                toggle(ui, "Auto-connect", &mut settings.auto_connect)
+                    .on_hover_text("Connect to the saved phone when FeatherCam opens");
                 toggle(ui, "Start in tray", &mut settings.start_minimized)
-                    .on_hover_text("Hide the window in the tray on the next launch");
+                    .on_hover_text("Open in the system tray on the next launch");
             });
         });
     }

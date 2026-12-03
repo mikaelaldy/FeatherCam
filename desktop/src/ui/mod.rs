@@ -1,5 +1,6 @@
 mod controls;
 mod driver;
+mod guide;
 mod settings;
 mod tray;
 mod updates;
@@ -11,15 +12,16 @@ use eframe::egui::{
     StrokeKind, TextEdit, TextureHandle, TopBottomPanel, Ui, Vec2, ViewportCommand, vec2,
 };
 use feathercam_desktop::{
-    config::Config,
+    config::{Config, Preset},
     decoder::{DecodedFrame, DecoderBackend},
     protocol::{CameraCapability, ClientControl},
     transport::{
         ConnectionState, ConnectionTarget, PhoneCapabilities, Receiver, Snapshot, Telemetry,
-        TransportMode, manual_address,
+        TransportMode, UsbDevice, manual_address,
     },
     vcam::{UnityCaptureSink, VirtualCameraSink, is_unity_capture_registered},
 };
+use guide::GuideTab;
 use settings::SettingsWriter;
 use std::{
     path::PathBuf,
@@ -31,6 +33,8 @@ use std::{
 };
 use tray::{Action, Tray};
 use widgets::*;
+
+const USB_SETUP_HINT: &str = "Connect with a USB data cable. Turn on USB debugging in your phone's Developer options and tap Allow when prompted. Install ADB on this PC. Wi-Fi needs neither USB debugging nor ADB.";
 
 pub fn window_icon() -> egui::IconData {
     let rgba: &[u8; 64 * 64 * 4] = include_bytes!("../../assets/icon-64.rgba");
@@ -52,6 +56,7 @@ pub struct Studio {
     settings_writer: SettingsWriter,
     auto_pending: bool,
     restored_session: Option<u64>,
+    restore_pending: bool,
     restore_format_after_camera: Option<(String, Instant)>,
     installer: Option<PathBuf>,
     installer_error: bool,
@@ -63,6 +68,8 @@ pub struct Studio {
     controls: Controls,
     fullscreen_preview: bool,
     inspector_visible: bool,
+    diagnostics_open: bool,
+    guide_tab: Option<GuideTab>,
 }
 
 impl Studio {
@@ -92,10 +99,12 @@ impl Studio {
         if let Some(error) = sink_error {
             receiver.report_webcam_error(error);
         }
+        let mut updates = updates::Updates::default();
+        updates.check_silently(ctx);
         Self {
             receiver,
             tray,
-            updates: Default::default(),
+            updates,
             show_requested,
             hidden,
             quitting: false,
@@ -104,6 +113,7 @@ impl Studio {
             settings_writer: SettingsWriter::new(path),
             auto_pending: true,
             restored_session: None,
+            restore_pending: false,
             restore_format_after_camera: None,
             installer: if registered {
                 None
@@ -118,6 +128,8 @@ impl Studio {
             controls: Controls::default(),
             fullscreen_preview: false,
             inspector_visible: true,
+            diagnostics_open: false,
+            guide_tab: None,
         }
     }
 
@@ -185,7 +197,15 @@ impl Studio {
             }
             TransportMode::Wifi => self.wifi.clone().map(ConnectionTarget::Discovered),
         };
-        if let Some(target) = target {
+        if let Some(ConnectionTarget::Usb(serial)) = &target
+            && let Some(device) = snapshot
+                .usb_devices
+                .iter()
+                .find(|device| &device.serial == serial)
+            && !device.is_ready()
+        {
+            self.input_error = Some(device.guidance());
+        } else if let Some(target) = target {
             self.connect_to(target);
         } else if self.settings.transport_mode == TransportMode::Usb {
             self.input_error = Some(if snapshot.telemetry.adb_available == Some(false) {
@@ -200,6 +220,8 @@ impl Studio {
 
     fn connect_to(&mut self, target: ConnectionTarget) {
         self.auto_pending = false;
+        self.restore_pending = true;
+        self.restore_format_after_camera = None;
         self.input_error = None;
         if let ConnectionTarget::Usb(serial) = &target {
             self.settings.last_usb_serial = Some(serial.clone());
@@ -231,6 +253,16 @@ impl Studio {
                         .iter()
                         .find(|device| device.is_ready())
                         .map(|device| device.serial.clone())
+                })
+                .or_else(|| {
+                    snapshot
+                        .usb_devices
+                        .iter()
+                        .find(|device| {
+                            Some(&device.serial) == self.settings.last_usb_serial.as_ref()
+                        })
+                        .or_else(|| snapshot.usb_devices.first())
+                        .map(|device| device.serial.clone())
                 });
         }
         if !snapshot
@@ -247,7 +279,11 @@ impl Studio {
             return;
         }
         let target = match self.settings.transport_mode {
-            TransportMode::Usb => self.usb.clone().map(ConnectionTarget::Usb),
+            TransportMode::Usb => self
+                .usb
+                .clone()
+                .filter(|serial| ready_usb(serial))
+                .map(ConnectionTarget::Usb),
             TransportMode::Wifi => manual_address(&self.settings.manual_ip)
                 .map(ConnectionTarget::Manual)
                 .or_else(|| self.wifi.clone().map(ConnectionTarget::Discovered)),
@@ -265,6 +301,9 @@ impl Studio {
             self.controls.reset_phone();
             self.restored_session = Some(snapshot.session_id);
             self.restore_format_after_camera = None;
+            if !std::mem::take(&mut self.restore_pending) {
+                return;
+            }
             if let Some(camera_id) = &self.settings.preferred_camera_id
                 && info.active_camera_id != *camera_id
                 && info.cameras.iter().any(|camera| camera.id == *camera_id)
@@ -280,22 +319,17 @@ impl Studio {
             return;
         }
 
-        if self
-            .restore_format_after_camera
-            .as_ref()
-            .is_some_and(|(camera_id, deadline)| {
-                info.active_camera_id != *camera_id && Instant::now() < *deadline
-            })
+        if let Some((camera_id, deadline)) = &self.restore_format_after_camera
+            && info.active_camera_id != *camera_id
         {
+            if Instant::now() >= *deadline {
+                self.restore_format_after_camera = None;
+            }
             return;
         }
         self.restore_format_after_camera = None;
-        let portrait = info.width < info.height;
-        if (info.width, info.height, info.fps) != self.settings.source_format(portrait)
-            || info.bitrate_kbps != self.settings.bitrate_kbps
-        {
-            self.receiver
-                .send_control(self.settings.format_command(portrait));
+        if let Some(command) = saved_format(&self.settings, info) {
+            self.receiver.send_control(command);
         }
     }
 
@@ -315,21 +349,7 @@ impl Studio {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.menu_button(title("FeatherCam"), |ui| {
-                        if ui.button("Check for updates").clicked() {
-                            self.updates.check(ctx);
-                            ui.close();
-                        }
-                        if ui.button("Quit FeatherCam").clicked() {
-                            self.quitting = true;
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
-                            ui.close();
-                        }
-                    });
-                    dot(ui, signal(&snapshot.telemetry));
-                    if ui.available_width() >= 400.0 {
-                        ui.label(label(connection_label(snapshot.telemetry.connection_state)));
-                    }
+                    let header_width = ui.available_width();
                     right(ui, |ui| {
                         let action = if can_disconnect {
                             ("Disconnect", ButtonStyle::Danger)
@@ -360,10 +380,97 @@ impl Studio {
                                 }
                             });
                         });
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            self.header_left(ui, &snapshot.telemetry, transport, header_width);
+                        });
                     });
                 });
                 hairline(ui, ui.min_rect().expand2(vec2(12.0, 8.0)), true);
             });
+    }
+
+    fn header_left(
+        &mut self,
+        ui: &mut Ui,
+        telemetry: &Telemetry,
+        transport: TransportMode,
+        header_width: f32,
+    ) {
+        let ctx = ui.ctx().clone();
+        let normal_spacing = ui.spacing().item_spacing.x;
+        let normal_padding = ui.spacing().button_padding.x;
+        ui.spacing_mut().button_padding.x = 0.0;
+        if header_width < 440.0 {
+            ui.spacing_mut().item_spacing.x = 4.0;
+        }
+        ui.menu_button(title("FeatherCam"), |ui| {
+            ui.spacing_mut().button_padding.x = normal_padding;
+            ui.spacing_mut().item_spacing.x = normal_spacing;
+            if ui.button("Setup guide").clicked() {
+                self.guide_tab = Some(transport.into());
+                ui.close();
+            }
+            if ui.button("Diagnostics").clicked() {
+                self.diagnostics_open = true;
+                ui.close();
+            }
+            let update = self.updates.available_tag();
+            let action = update.map_or_else(
+                || "Check for updates".into(),
+                |tag| format!("Update available ({tag})"),
+            );
+            if ui.button(action).clicked() {
+                if update.is_some() {
+                    self.updates.open(&ctx);
+                } else {
+                    self.updates.check(&ctx);
+                }
+                ui.close();
+            }
+            if ui.button("Quit FeatherCam").clicked() {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                ui.close();
+            }
+        });
+        ui.spacing_mut().button_padding.x = normal_padding;
+        ui.spacing_mut().item_spacing.x = normal_spacing;
+        if let Some(tag) = self.updates.available_tag() {
+            let versioned = format!("Update {tag}");
+            let text_width = ui
+                .painter()
+                .layout_no_wrap(versioned.clone(), egui::FontId::proportional(12.5), WHITE)
+                .size()
+                .x;
+            let caption = if ui.available_width() >= text_width + 16.0 {
+                versioned.as_str()
+            } else {
+                "Update"
+            };
+            if button(ui, caption, ButtonStyle::Pill(true))
+                .on_hover_text(format!("FeatherCam {tag} is available"))
+                .clicked()
+            {
+                self.updates.open(&ctx);
+            }
+        } else if header_width >= 520.0
+            && !self.updates.is_checking()
+            && button(
+                ui,
+                concat!("v", env!("CARGO_PKG_VERSION")),
+                ButtonStyle::SegmentAction,
+            )
+            .on_hover_text("FeatherCam updates")
+            .clicked()
+        {
+            self.updates.open(&ctx);
+        }
+        if ui.available_width() >= 7.0 {
+            dot(ui, signal(telemetry));
+            if ui.available_width() >= 100.0 {
+                ui.label(label(connection_label(telemetry.connection_state)));
+            }
+        }
     }
 
     fn devices(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
@@ -375,22 +482,16 @@ impl Studio {
                     let current = devices
                         .iter()
                         .find(|device| Some(&device.serial) == self.usb.as_ref())
-                        .map_or("No USB phone", |device| &device.label);
+                        .map_or_else(|| "No USB phone".to_owned(), usb_label);
                     ui.add_enabled_ui(editable && !devices.is_empty(), |ui| {
-                        combo(
+                        let response = combo(
                             ui,
                             "usb-device",
-                            current,
+                            &current,
                             (ui.available_width() - 128.0).min(300.0),
                             |ui| {
                                 for device in devices {
-                                    let name = match device.state.as_str() {
-                                        "device" => device.label.clone(),
-                                        "unauthorized" => {
-                                            format!("{} · Allow USB debugging", device.label)
-                                        }
-                                        state => format!("{} · {state}", device.label),
-                                    };
+                                    let name = usb_label(device);
                                     ui.add_enabled_ui(device.is_ready(), |ui| {
                                         if ui
                                             .selectable_label(
@@ -408,8 +509,14 @@ impl Studio {
                                 }
                             },
                         );
+                        if devices.is_empty() {
+                            response.on_disabled_hover_text(USB_SETUP_HINT);
+                        }
                     });
-                    if button(ui, "Refresh", ButtonStyle::Secondary).clicked() {
+                    if button(ui, "Refresh", ButtonStyle::Secondary)
+                        .on_hover_text("Scan again for USB phones")
+                        .clicked()
+                    {
                         self.receiver.refresh_usb();
                     }
                 });
@@ -500,24 +607,20 @@ impl Studio {
                         ));
                     }
                 }
-                for (missing, message, command) in [
-                    (
-                        missing_decoder,
-                        "Install FFmpeg to decode the phone video.",
-                        "scoop install ffmpeg",
-                    ),
-                    (
-                        missing_adb,
-                        "Install ADB to connect over USB.",
-                        "scoop install adb",
-                    ),
-                ] {
-                    if missing {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(label(message).color(INK));
-                            copy_command(ui, command);
-                        });
-                    }
+                if missing_decoder {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label("Install FFmpeg to decode the phone video.").color(INK));
+                        copy_command(ui, "scoop install ffmpeg");
+                    });
+                }
+                if missing_adb {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label("USB needs ADB. Wi-Fi works without it.").color(INK))
+                            .on_hover_text(
+                                r"Install Android Platform Tools (adb). FeatherCam checks PATH, platform-tools under ANDROID_HOME or ANDROID_SDK_ROOT, %LOCALAPPDATA%\Android\Sdk\platform-tools, and Scoop's adb and android-clt folders. It uses adb forward to route a local Windows port to port 47470 on the phone.",
+                            );
+                        copy_command(ui, "scoop install adb");
+                    });
                 }
             });
         ui.add_space(6.0);
@@ -588,23 +691,44 @@ impl Studio {
                         "Choose a phone or enter its IP address.",
                     )
                 }
-                ConnectionState::Disconnected => (
-                    "Waiting for phone",
-                    "Plug in your phone or switch to Wi-Fi.",
-                ),
+                ConnectionState::Disconnected => ("Waiting for phone", USB_SETUP_HINT),
             };
-            for (text, y, style, color) in [
-                (message, -11.0, egui::TextStyle::Body, INK),
-                (hint, 12.0, egui::TextStyle::Small, MUTED),
-            ] {
-                ui.painter().text(
-                    stage.center() + vec2(0.0, y),
-                    egui::Align2::CENTER_CENTER,
-                    text,
-                    style.resolve(ui.style()),
-                    color,
-                );
-            }
+            let error = self.connection_issue(snapshot);
+            let hint = error.unwrap_or(hint);
+            let show_guide = snapshot.telemetry.connection_state == ConnectionState::Disconnected;
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            let hint_height = ui
+                .painter()
+                .layout(
+                    hint.to_owned(),
+                    font,
+                    MUTED,
+                    (stage.width() - 32.0).max(1.0),
+                )
+                .size()
+                .y;
+            let bounds = Rect::from_center_size(
+                stage.center(),
+                vec2(
+                    (stage.width() - 24.0).max(1.0),
+                    28.0 + hint_height + if show_guide { 32.0 } else { 0.0 },
+                ),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(stage.shrink(1.0)));
+                ui.vertical_centered(|ui| {
+                    ui.label(body(message));
+                    ui.add(
+                        egui::Label::new(label(hint))
+                            .wrap()
+                            .halign(egui::Align::Center),
+                    );
+                    if show_guide && button(ui, "Setup guide", ButtonStyle::SegmentAction).clicked()
+                    {
+                        self.guide_tab = Some(self.settings.transport_mode.into());
+                    }
+                });
+            });
             stage
         };
         ui.painter()
@@ -696,13 +820,89 @@ impl Studio {
                 });
             });
     }
-    fn connection_error(&self, ui: &mut Ui, snapshot: &Snapshot) {
+    fn connection_issue<'a>(&self, snapshot: &'a Snapshot) -> Option<&'a str> {
+        if snapshot.telemetry.connection_state != ConnectionState::Disconnected {
+            return snapshot.connection_error.as_deref();
+        }
         let discovery_error = match self.settings.transport_mode {
             TransportMode::Usb => snapshot.usb_error.as_deref(),
             TransportMode::Wifi => snapshot.wifi_error.as_deref(),
         };
-        if let Some(error) = snapshot.telemetry.last_error.as_deref().or(discovery_error) {
-            ui.label(label(error).color(INK));
+        self.input_error.or(discovery_error).or_else(|| {
+            (self.settings.transport_mode == TransportMode::Usb)
+                .then(|| {
+                    snapshot.usb_devices.iter().find(|device| {
+                        Some(&device.serial) == self.usb.as_ref() && !device.is_ready()
+                    })
+                })
+                .flatten()
+                .map(UsbDevice::guidance)
+        })
+    }
+
+    fn show_diagnostics(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
+        if !self.diagnostics_open {
+            return;
+        }
+        let telemetry = &snapshot.telemetry;
+        let path = snapshot
+            .adb_path
+            .as_ref()
+            .map_or_else(|| "Checking…".into(), |path| path.display().to_string());
+        let mut report = format!(
+            "FeatherCam {}\nConnection  {} · {:?}\nADB  {}\nDecoder  {}\n",
+            env!("CARGO_PKG_VERSION"),
+            connection_label(telemetry.connection_state),
+            telemetry.transport_mode,
+            path,
+            telemetry.decoder_backend.map_or_else(
+                || "Waiting for video".into(),
+                |backend| format!("{backend:?}")
+            ),
+        );
+        for device in &snapshot.usb_devices {
+            report.push_str(&format!(
+                "  {} ({}) · {}\n",
+                device.label, device.serial, device.state
+            ));
+        }
+        if snapshot.usb_devices.is_empty() {
+            report.push_str("  No devices detected\n");
+        }
+        if let Some(error) = &snapshot.usb_error {
+            report.push_str(&format!("ADB error  {error}\n"));
+        }
+        if let Some(error) = &telemetry.last_error {
+            report.push_str(&format!("Current error  {error}\n"));
+        }
+        report.push('\n');
+        report.push_str(&feathercam_desktop::diagnostics::report());
+        let modal = egui::Modal::new(egui::Id::new("diagnostics")).show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 64.0).clamp(260.0, 620.0));
+            ui.heading("Diagnostics");
+            ScrollArea::vertical()
+                .max_height((ctx.screen_rect().height() - 180.0).clamp(160.0, 450.0))
+                .show(ui, |ui| {
+                    ui.add(
+                        TextEdit::multiline(&mut report.as_str())
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                });
+            ui.horizontal(|ui| {
+                if button(ui, "Copy diagnostics", ButtonStyle::Secondary)
+                    .on_hover_text("Copy the connection and camera report to the clipboard")
+                    .clicked()
+                {
+                    ctx.copy_text(report);
+                }
+                if button(ui, "Close", ButtonStyle::Secondary).clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if modal.should_close() {
+            self.diagnostics_open = false;
         }
     }
 
@@ -760,16 +960,33 @@ impl Studio {
                 }
             });
         });
+        if snapshot.preview.is_some()
+            && let Some(error) = self.connection_issue(snapshot)
+        {
+            ui.label(label(error));
+        }
         ui.add_space(4.0);
     }
 
     fn render(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
-        if ctx.input(|input| {
-            input.key_pressed(egui::Key::F11)
-                || (self.fullscreen_preview && input.key_pressed(egui::Key::Escape))
-        }) {
+        self.updates.poll();
+        let modal_open =
+            self.guide_tab.is_some() || self.updates.is_open() || self.diagnostics_open;
+        if !modal_open
+            && ctx.input(|input| {
+                input.key_pressed(egui::Key::F11)
+                    || (self.fullscreen_preview && input.key_pressed(egui::Key::Escape))
+            })
+        {
             self.toggle_fullscreen(ctx);
         }
+        self.render_studio(ctx, snapshot);
+        self.updates.show(ctx);
+        self.show_diagnostics(ctx, snapshot);
+        guide::show_guide(ctx, &mut self.guide_tab);
+    }
+
+    fn render_studio(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
         if self.fullscreen_preview {
             CentralPanel::default()
                 .frame(Frame::new().fill(BG))
@@ -780,7 +997,6 @@ impl Studio {
             return;
         }
         self.header(ctx, snapshot);
-        self.updates.show(ctx);
         Self::footer(ctx, &snapshot.telemetry, self.settings.transport_mode);
         if ctx.screen_rect().width() >= 820.0 {
             if self.inspector_visible {
@@ -794,7 +1010,11 @@ impl Studio {
                             .show(ui, |ui| {
                                 self.devices(ui, snapshot);
                                 self.guidance(ui, &snapshot.telemetry);
-                                self.connection_error(ui, snapshot);
+                                if let Some(error) = snapshot.telemetry.last_error.as_deref()
+                                    && snapshot.connection_error.is_none()
+                                {
+                                    ui.label(label(error));
+                                }
                                 divider(ui);
                                 self.controls.show(
                                     ui,
@@ -831,7 +1051,11 @@ impl Studio {
                         let height = (width * ratio).min(height_limit);
                         self.preview_toolbar(ui, snapshot);
                         self.viewfinder(ui, snapshot, vec2(width, height));
-                        self.connection_error(ui, snapshot);
+                        if let Some(error) = snapshot.telemetry.last_error.as_deref()
+                            && snapshot.connection_error.is_none()
+                        {
+                            ui.label(label(error));
+                        }
                         if self.inspector_visible {
                             ui.add_space(4.0);
                             Frame::new()
@@ -940,6 +1164,39 @@ fn connection_label(state: ConnectionState) -> &'static str {
     }
 }
 
+fn usb_label(device: &UsbDevice) -> String {
+    match device.state.as_str() {
+        "device" => device.label.clone(),
+        "unauthorized" => format!("{} · Allow USB debugging", device.label),
+        state => format!("{} · {state}", device.label),
+    }
+}
+
+fn saved_format(settings: &Config, info: &PhoneCapabilities) -> Option<ClientControl> {
+    let portrait = info.width < info.height;
+    let (width, height, fps) = settings.source_format(portrait);
+    let mode_changed = (width, height, fps) != (info.width, info.height, info.fps);
+    if mode_changed {
+        // A phone may fall back at startup even when Camera2 advertises the default mode.
+        let default = Preset::default();
+        if settings.preset == default && settings.bitrate_kbps == default.default_bitrate() {
+            return None;
+        }
+        let formats = info
+            .cameras
+            .iter()
+            .find(|camera| camera.id == info.active_camera_id)?
+            .supported_formats
+            .as_ref()?;
+        if !formats.contains(&[width, height, fps]) {
+            return None;
+        }
+    } else if settings.bitrate_kbps == info.bitrate_kbps {
+        return None;
+    }
+    Some(settings.format_command(portrait))
+}
+
 fn signal(telemetry: &Telemetry) -> Color32 {
     if telemetry.last_error.is_some() {
         DANGER
@@ -953,6 +1210,42 @@ fn signal(telemetry: &Telemetry) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_format_respects_phone_support_and_startup_fallback() {
+        let settings = Config::default();
+        let mut phone = PhoneCapabilities {
+            cameras: vec![CameraCapability {
+                id: "0".into(),
+                facing: "back".into(),
+                label: "Back wide".into(),
+                max_zoom: 1.0,
+                has_torch: false,
+                has_focus_lock: None,
+                has_exposure_lock: None,
+                exposure_range: None,
+                supported_formats: Some(vec![[1920, 1080, 30], [1280, 720, 60]]),
+            }],
+            active_camera_id: "0".into(),
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 3500,
+            output_rotation: None,
+        };
+        assert_eq!(saved_format(&settings, &phone), None);
+        let settings = Config {
+            preset: Preset::P720p60,
+            bitrate_kbps: 5000,
+            ..settings
+        };
+        assert_eq!(
+            saved_format(&settings, &phone),
+            Some(settings.format_command(false))
+        );
+        phone.cameras[0].supported_formats = None;
+        assert_eq!(saved_format(&settings, &phone), None);
+    }
 
     fn studio_fixture() -> (Studio, Snapshot) {
         let app = Studio {
@@ -970,6 +1263,7 @@ mod tests {
             settings_writer: SettingsWriter::default(),
             auto_pending: false,
             restored_session: None,
+            restore_pending: false,
             restore_format_after_camera: None,
             installer: Some(PathBuf::from(r"D:\FeatherCam\driver\install.ps1")),
             installer_error: false,
@@ -981,6 +1275,8 @@ mod tests {
             controls: Controls::default(),
             fullscreen_preview: false,
             inspector_visible: true,
+            diagnostics_open: false,
+            guide_tab: None,
         };
         let snapshot = Snapshot {
             telemetry: Telemetry {
@@ -1049,6 +1345,128 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn update_pill_fits_beside_the_connection_track() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let (mut app, mut snapshot) = studio_fixture();
+        for tag in ["v99.1.0", "v99999.99999.9999999"] {
+            app.updates = updates::Updates::with_published_tag(tag);
+            for state in [ConnectionState::Disconnected, ConnectionState::Connected] {
+                snapshot.telemetry.connection_state = state;
+                for width in [400.0, 484.0, 600.0, 820.0] {
+                    let output = render_at(&mut app, &ctx, &snapshot, vec2(width, 580.0));
+                    let header = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 52.0));
+                    let mut rects =
+                        output
+                            .shapes
+                            .iter()
+                            .filter_map(|clipped| match &clipped.shape {
+                                egui::Shape::Rect(shape) if header.contains_rect(shape.rect) => {
+                                    Some(shape)
+                                }
+                                _ => None,
+                            });
+                    let pill = rects
+                        .clone()
+                        .find(|shape| shape.fill == PRIMARY && shape.corner_radius == 99.into())
+                        .expect("update pill was not painted");
+                    let transport = rects
+                        .find(|shape| {
+                            shape.fill == SURFACE
+                                && shape.stroke == LINE
+                                && shape.corner_radius == 6.into()
+                        })
+                        .expect("transport track was not painted");
+                    assert!(
+                        pill.rect.right() < transport.rect.left(),
+                        "{tag} at {width} ({state:?}): pill {:?}, transport {:?}",
+                        pill.rect,
+                        transport.rect,
+                    );
+                    assert!(transport.rect.width() < 110.0);
+                    assert!(transport.rect.right() > width - 145.0);
+                    assert!(!app.updates.is_open());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disconnected_usb_setup_hint_fits_in_the_viewfinder() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let (mut app, mut snapshot) = studio_fixture();
+        app.settings.transport_mode = TransportMode::Usb;
+        snapshot.telemetry.connection_state = ConnectionState::Disconnected;
+        let output = render_at(&mut app, &ctx, &snapshot, vec2(400.0, 580.0));
+        let (hint, clip_rect) = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == USB_SETUP_HINT => {
+                    Some((text.visual_bounding_rect(), clipped.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("USB setup hint was not painted");
+        assert!(
+            clip_rect.contains_rect(hint),
+            "{hint:?} exceeds {clip_rect:?}"
+        );
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Rect(shape)
+                if shape.stroke == LINE
+                    && shape.corner_radius == 10.into()
+                    && shape.rect.contains_rect(hint))
+        }));
+    }
+
+    #[test]
+    fn idle_viewfinder_opens_the_guide_for_the_selected_transport() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let (mut app, mut snapshot) = studio_fixture();
+        let size = vec2(400.0, 580.0);
+        let guide_button = |output: egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Setup guide" => {
+                        let rect = text.visual_bounding_rect();
+                        assert!(clipped.clip_rect.contains_rect(rect));
+                        Some(rect.center())
+                    }
+                    _ => None,
+                })
+        };
+        assert!(guide_button(render_at(&mut app, &ctx, &snapshot, size)).is_none());
+
+        snapshot.telemetry.connection_state = ConnectionState::Disconnected;
+        let pos = guide_button(render_at(&mut app, &ctx, &snapshot, size))
+            .expect("setup guide button was not painted");
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| app.render(ctx, &snapshot),
+            );
+        }
+        assert!(matches!(app.guide_tab, Some(GuideTab::Wifi)));
     }
 
     #[test]

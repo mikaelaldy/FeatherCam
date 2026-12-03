@@ -63,6 +63,7 @@ pub(super) fn run(
                     .frame_published_at
                     .is_some_and(|last| last.elapsed() >= VIDEO_TIMEOUT)
             {
+                tracing::info!("Video stalled. Waiting for a new keyframe");
                 shared.clear_video();
                 shared.snapshot.telemetry.decoder_backend = None;
                 shared.queue.wait_for_keyframe(Instant::now());
@@ -113,6 +114,7 @@ struct Video {
     revision: Option<u64>,
     decoder: Option<AutoDecoder>,
     pending: VecDeque<(u32, Instant)>,
+    replay_config: bool,
     clock: Option<SenderClock>,
     metrics: Option<Metrics>,
     retry_at: Option<Instant>,
@@ -146,24 +148,7 @@ impl Video {
             }
             Ok(None) => false,
             Err(error) => {
-                let severe = !matches!(
-                    error,
-                    DecoderError::InputFull | DecoderError::KeyframeRequired
-                );
-                if severe {
-                    self.decoder = None;
-                    self.retry_at = Some(now + Duration::from_secs(1));
-                }
-                let mut shared = shared.lock().unwrap();
-                if shared.snapshot.session_id == self.session
-                    && shared.queue.reconfigure_revision == revision
-                {
-                    shared.queue.reset(now);
-                    if severe {
-                        shared.decoder_error = Some(error.to_string());
-                        shared.snapshot.telemetry.decoder_backend = None;
-                    }
-                }
+                self.handle_decode_error(shared, revision, error, now);
                 return false;
             }
         };
@@ -194,6 +179,43 @@ impl Video {
         produced_frame
     }
 
+    fn handle_decode_error(
+        &mut self,
+        shared: &Mutex<Shared>,
+        revision: u64,
+        error: DecoderError,
+        now: Instant,
+    ) {
+        let needs_keyframe = matches!(error, DecoderError::KeyframeRequired);
+        let severe = !needs_keyframe && !matches!(error, DecoderError::InputFull);
+        if needs_keyframe {
+            self.pending.clear();
+            self.replay_config = true;
+        } else if severe {
+            self.decoder = None;
+            self.retry_at = Some(now + Duration::from_secs(1));
+        }
+        let mut shared = shared.lock().unwrap();
+        if shared.snapshot.session_id != self.session
+            || shared.queue.reconfigure_revision != revision
+        {
+            return;
+        }
+        if needs_keyframe {
+            shared.queue.wait_for_keyframe(now);
+        } else {
+            shared.queue.reset(now);
+        }
+        if severe {
+            let message = error.to_string();
+            if shared.decoder_error.as_ref() != Some(&message) {
+                tracing::warn!(%error, "Video decoder failed");
+            }
+            shared.decoder_error = Some(message);
+            shared.snapshot.telemetry.decoder_backend = None;
+        }
+    }
+
     fn decode(
         &mut self,
         shared: &Mutex<Shared>,
@@ -208,10 +230,14 @@ impl Video {
             {
                 return Ok(None);
             }
-            (
-                shared.queue.pop(),
-                restarting.then(|| shared.queue.config.clone()).flatten(),
-            )
+            let packet = shared.queue.pop();
+            let config = if packet.is_some() && (restarting || self.replay_config) {
+                self.replay_config = false;
+                shared.queue.config.clone()
+            } else {
+                None
+            };
+            (packet, config)
         };
         if restarting {
             if packet.is_none() {
@@ -297,8 +323,11 @@ impl Video {
             });
             shared.snapshot.preview = Some(Arc::clone(&frame));
             shared.frame_published_at = Some(now);
-            shared.snapshot.telemetry.decoder_backend =
-                self.decoder.as_ref().map(FrameDecoder::backend);
+            let backend = self.decoder.as_ref().map(FrameDecoder::backend);
+            if shared.snapshot.telemetry.decoder_backend != backend {
+                tracing::info!(?backend, "Video decoder active");
+                shared.snapshot.telemetry.decoder_backend = backend;
+            }
             shared.decoder_error = None;
         }
         self.metrics.as_mut().unwrap().frames += 1;
@@ -425,4 +454,34 @@ mod tests {
             assert_eq!(&row[20..], &[0, 0, 0, 255].repeat(3));
         }
     }
+}
+#[test]
+fn fallback_waits_for_keyframe_without_reconfiguring() {
+    let now = Instant::now();
+    let shared = Mutex::new(Shared::default());
+    let mut video = Video::default();
+    let mut state = shared.lock().unwrap();
+    for msg_type in [
+        crate::protocol::MessageType::H264Config,
+        crate::protocol::MessageType::H264Keyframe,
+    ] {
+        state.queue.store(
+            crate::protocol::Frame {
+                msg_type,
+                timestamp_ms: 1,
+                payload: vec![1],
+            },
+            now,
+        );
+    }
+    let revision = state.queue.reconfigure_revision;
+    drop(state);
+    video.handle_decode_error(&shared, revision, DecoderError::KeyframeRequired, now);
+    let mut state = shared.lock().unwrap();
+    assert_eq!(state.queue.reconfigure_revision, revision);
+    assert!(state.queue.config.is_some());
+    assert!(state.queue.is_empty());
+    assert!(state.queue.needs_keyframe(now + Duration::from_millis(200)));
+    assert!(video.replay_config);
+    assert!(video.retry_at.is_none());
 }

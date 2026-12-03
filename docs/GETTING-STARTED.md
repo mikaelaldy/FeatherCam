@@ -1,6 +1,6 @@
 # Getting Started with FeatherCam
 
-This guide covers FeatherCam v0.3.1 on Windows 10 or 11 and Android 8.0 or later.
+This guide covers FeatherCam v0.3.2 on Windows 10 or 11 and Android 8.0 or later.
 
 ---
 
@@ -28,10 +28,18 @@ Verify it is available by opening a fresh terminal and running `ffmpeg -version`
 
 ### Install `adb` for USB mode
 
-For USB streaming, install Android Platform Tools (`adb`). Wi-Fi streaming requires no `adb` setup.
+Install Android Platform Tools (`adb`) on the Windows PC for USB mode. With Scoop, run:
+
 ```powershell
 scoop install adb
 ```
+
+FeatherCam automatically looks for `adb.exe` in these locations:
+
+- `PATH`
+- `%ANDROID_HOME%\platform-tools` or `%ANDROID_SDK_ROOT%\platform-tools`
+- `%LOCALAPPDATA%\Android\Sdk\platform-tools`
+- Scoop’s `apps\adb\current\platform-tools` and `apps\android-clt\current\platform-tools` folders under `%USERPROFILE%\scoop` or `%SCOOP%`
 
 ### Manage the virtual webcam driver manually
 
@@ -67,7 +75,7 @@ If Android rejects an update because it was signed with a different key, uninsta
 
 ## 3. Connect Over Wi-Fi
 
-Best for quick setups when your phone and PC are on the same local Wi-Fi network.
+Connect your phone and PC to the same local Wi-Fi network. Wi-Fi mode requires neither USB debugging nor `adb`.
 
 1. On your phone, open **FeatherCam** and tap **Start camera**.
 2. Notice the **Wi-Fi address** shown near the bottom (for example `192.168.1.4:47470`).
@@ -81,14 +89,14 @@ Best for quick setups when your phone and PC are on the same local Wi-Fi network
 
 ## 4. Connect Over USB Cable (Recommended for Long Recordings)
 
-USB mode routes traffic over `adb forward` (`127.0.0.1:47470`), eliminating Wi-Fi interference while charging your phone at the same time.
+USB mode requires [Android Platform Tools (`adb`) on Windows](#install-adb-for-usb-mode), USB debugging on your phone, and a data-capable USB cable. FeatherCam runs `adb forward` to route traffic from an ephemeral port on the PC’s loopback address (`127.0.0.1`) to TCP port `47470` on the phone. If an older ADB client rejects automatic port assignment, FeatherCam tries local port `47470`.
 
 ### Enable USB Debugging on Android (One-Time)
 1. Open Android **Settings → About phone**.
 2. Tap **Build number** (or **OS version / MIUI version** on Xiaomi/POCO/Redmi) **7 times** until you see *"You are now a developer"*.
 3. Go to **Settings → System → Developer options** (or **Additional settings → Developer options**).
 4. Turn on **USB debugging**.
-5. Plug your phone into your Windows PC with a data-capable USB cable and tap **Allow** on the *"Allow USB debugging?"* prompt (check *Always allow from this computer*).
+5. Plug your phone into your Windows PC with a data-capable USB cable and tap **Allow** on the *"Allow USB debugging?"* prompt. On a PC you use regularly, you can select *Always allow from this computer*.
 
 ### Start USB Streaming
 1. Open **FeatherCam** on your phone and tap **Start camera**.

@@ -173,6 +173,7 @@ fn server_controls_match_the_wire_schema() {
                 has_focus_lock: None,
                 has_exposure_lock: None,
                 exposure_range: None,
+                supported_formats: None,
             }],
             active_camera_id: "0".into(),
             width: 1280,

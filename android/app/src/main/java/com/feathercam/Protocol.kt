@@ -69,11 +69,14 @@ internal object Protocol {
                 .put("id", camera.id)
                 .put("facing", camera.facing)
                 .put("label", camera.label)
-                .put("max_zoom", camera.maxZoom.toDouble())
+                .put("max_zoom", (camera.maxZoom.takeIf { it.isFinite() && it >= 1f } ?: 1f).toDouble())
                 .put("has_torch", camera.hasTorch)
                 .put("has_focus_lock", camera.hasFocusLock)
                 .put("has_exposure_lock", camera.hasExposureLock)
                 .put("exposure_range", JSONArray(listOf(camera.exposureRange?.lower ?: 0, camera.exposureRange?.upper ?: 0)))
+                .put("supported_formats", camera.supportedFormats?.let { formats ->
+                    JSONArray(formats.map { JSONArray(listOf(it.width, it.height, it.fps)) })
+                })
         }))
         .put("active_camera_id", cameraId)
         .put("width", format.width)
@@ -178,4 +181,5 @@ internal data class CameraCapability(
     val hasFocusLock: Boolean = false,
     val hasExposureLock: Boolean = false,
     val exposureRange: android.util.Range<Int>? = null,
+    val supportedFormats: List<StreamFormat>? = null,
 )

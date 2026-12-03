@@ -20,28 +20,10 @@ const MAX_PENDING_TIMESTAMPS: usize = 256;
 
 pub(crate) fn ffmpeg_command() -> Command {
     #[cfg(windows)]
-    if let Some(path) = std::env::var_os("PATH") {
-        // Killing Scoop's shim can leave the real FFmpeg process holding the pipes.
-        if let Some(executable) = std::env::split_paths(&path)
-            .map(|directory| directory.join("ffmpeg.exe"))
-            .find(|file| file.is_file())
-        {
-            if let Ok(shim) = std::fs::read_to_string(executable.with_extension("shim")) {
-                for line in shim.lines() {
-                    if let Some((key, value)) = line.split_once('=')
-                        && key.trim() == "path"
-                        && let Some(path) = value
-                            .trim()
-                            .strip_prefix('"')
-                            .and_then(|value| value.strip_suffix('"'))
-                        && std::path::Path::new(path).is_file()
-                    {
-                        return Command::new(path);
-                    }
-                }
-            }
-            return Command::new(executable);
-        }
+    if let Some(executable) =
+        crate::process::find_executable("ffmpeg.exe", std::env::var_os("PATH").as_deref())
+    {
+        return Command::new(executable);
     }
     Command::new("ffmpeg")
 }

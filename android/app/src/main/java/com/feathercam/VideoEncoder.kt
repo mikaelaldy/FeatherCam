@@ -7,6 +7,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -14,6 +15,7 @@ import java.nio.ByteBuffer
 internal class VideoEncoder(
     private val handler: Handler,
     private val onFrame: (Protocol.Frame) -> Unit,
+    private val onFrameDropped: () -> Unit,
     private val onError: (Exception) -> Unit,
 ) {
     private var codec: MediaCodec? = null
@@ -22,6 +24,9 @@ internal class VideoEncoder(
     private var sps: ByteArray? = null
     private var pps: ByteArray? = null
     private var nalLengthSize: Int? = null
+    private var lastDropReport = -1_000L
+    var backend: String? = null
+        private set
 
     fun start(format: StreamFormat): Surface {
         val mime = MediaFormat.MIMETYPE_VIDEO_AVC
@@ -37,9 +42,9 @@ internal class VideoEncoder(
                 videoCaps.isSizeSupported(format.width, format.height)
         }.sortedByDescending { it.isHardware() }
 
-        var failure: Exception? = null
         for (candidate in allEncoders) {
             val capabilities = runCatching { candidate.getCapabilitiesForType(mime) }.getOrNull() ?: continue
+            var failure: Exception? = null
             for (settings in candidateFormats(mime, format, capabilities)) {
                 try {
                     return open(candidate.name, settings)
@@ -47,20 +52,19 @@ internal class VideoEncoder(
                     failure = error
                 }
             }
+            Diagnostics.record("H.264 encoder rejected the requested format (${candidate.name})", failure)
         }
 
         // Last-resort fallback using Android's default AVC encoder with minimal required keys.
         try {
             return openDefault(mime, baseFormat(mime, format))
         } catch (error: Exception) {
-            failure = error
+            throw IllegalStateException(
+                "No H.264 encoder supports ${format.width}×${format.height} at ${format.fps} fps" +
+                    (error.message?.let { ": $it" } ?: ""),
+                error,
+            )
         }
-
-        throw IllegalStateException(
-            "No H.264 encoder supports ${format.width}×${format.height} at ${format.fps} fps" +
-                (failure?.message?.let { ": $it" } ?: ""),
-            failure,
-        )
     }
 
     private fun baseFormat(mime: String, format: StreamFormat): MediaFormat =
@@ -134,6 +138,8 @@ internal class VideoEncoder(
             val surface = instance.createInputSurface()
             input = surface
             instance.start()
+            backend = runCatching { instance.name }.getOrNull()
+            Diagnostics.record("H.264 encoder started (${backend ?: "Android AVC"})")
             return surface
         } catch (error: Exception) {
             close()
@@ -142,7 +148,7 @@ internal class VideoEncoder(
     }
 
     fun requestSyncFrame() {
-        codec?.setParameters(Bundle().apply {
+        checkNotNull(codec) { "Encoder is not ready" }.setParameters(Bundle().apply {
             putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
         })
     }
@@ -150,14 +156,16 @@ internal class VideoEncoder(
     fun close() {
         val instance = codec
         codec = null
+        backend = null
         runCatching { instance?.stop() }
         runCatching { instance?.release() }
-        input?.release()
+        runCatching { input?.release() }
         input = null
         config = null
         sps = null
         pps = null
         nalLengthSize = null
+        lastDropReport = -1_000L
     }
 
     private val callback = object : MediaCodec.Callback() {
@@ -172,14 +180,15 @@ internal class VideoEncoder(
                 }
                 updateConfig(sets.toByteArray())
             } catch (error: Exception) {
-                onError(error)
+                reportDrop(error)
             }
         }
 
         override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
             if (codec !== this@VideoEncoder.codec) return
             try {
-                if (info.size !in 1..Protocol.MAX_PAYLOAD) return
+                if (info.size == 0) return
+                require(info.size in 1..Protocol.MAX_PAYLOAD) { "Encoded frame exceeds the protocol limit" }
                 val buffer = codec.getOutputBuffer(index) ?: return
                 buffer.position(info.offset)
                 buffer.limit(info.offset + info.size)
@@ -193,13 +202,16 @@ internal class VideoEncoder(
                         Protocol.DELTA
                     }
                     val payload = annexB(bytes, nalLengthSize)
-                    if (payload.size <= Protocol.MAX_PAYLOAD) {
-                        if (type == Protocol.IDR) updateConfig(payload)
-                        onFrame(Protocol.Frame(type, Protocol.now(), payload))
-                    }
+                    require(payload.size <= Protocol.MAX_PAYLOAD) { "Encoded frame exceeds the protocol limit" }
+                    if (type == Protocol.IDR) updateConfig(payload)
+                    onFrame(Protocol.Frame(type, Protocol.now(), payload))
                 }
             } catch (error: Exception) {
-                handler.post { if (codec === this@VideoEncoder.codec) onError(error) }
+                if (error is MediaCodec.CodecException && !error.isTransient) {
+                    handler.post { if (codec === this@VideoEncoder.codec) onError(error) }
+                } else {
+                    reportDrop(error)
+                }
             } finally {
                 runCatching { codec.releaseOutputBuffer(index, false) }
             }
@@ -208,6 +220,15 @@ internal class VideoEncoder(
         override fun onError(codec: MediaCodec, error: MediaCodec.CodecException) {
             if (codec === this@VideoEncoder.codec) onError(error)
         }
+    }
+
+    private fun reportDrop(error: Exception) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDropReport >= 1_000L) {
+            lastDropReport = now
+            Diagnostics.record("Dropped invalid or unavailable H.264 output", error)
+        }
+        onFrameDropped()
     }
 
     private fun updateConfig(bytes: ByteArray) {
