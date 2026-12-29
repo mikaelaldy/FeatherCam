@@ -31,6 +31,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -55,6 +56,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.net.Inet4Address
 
 class MainActivity : Activity(), TextureView.SurfaceTextureListener {
@@ -86,14 +88,17 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private var startPending = false
     private var blackedOut = false
     private var previousBrightness = -1f
+    private var updateTag: String? = null
+    private var updateButton: Button? = null
     private var state = StreamService.State()
     private val networks = linkedMapOf<Network, String>()
     private val connectivity get() = getSystemService(ConnectivityManager::class.java)
     private val displays get() = getSystemService(DisplayManager::class.java)
     @Suppress("DEPRECATION")
-    private val appVersion by lazy {
-        getString(R.string.studio_app_version, packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
+    private val installedVersion by lazy {
+        packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
     }
+    private val appVersion by lazy { getString(R.string.studio_app_version, installedVersion) }
 
     private val displayUpdates = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
@@ -152,6 +157,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         setSystemBars(hidden = false)
         render(state)
         renderAddress()
+        checkForUpdates()
     }
 
     override fun onStart() {
@@ -268,6 +274,16 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 addView(statusText)
             })
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        val update = action(R.string.studio_update, primary = true, radius = 6) {
+            openUpdateRelease()
+        }.apply {
+            visibility = View.GONE
+            textSize = LABEL_SIZE
+            minimumWidth = dp(48)
+            setPadding(dp(10), 0, dp(10), 0)
+        }
+        updateButton = update
+        addView(update, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         val guide = action(R.string.studio_guide, radius = 6) {
             showSetupGuide()
         }.apply {
@@ -296,6 +312,33 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), 0, dp(24), dp(8))
             addView(label(LABEL_SIZE, MUTED).apply { text = appVersion }, block(0))
+            val check = action(R.string.studio_check_updates, radius = 8) {}
+            fun applyAvailable(tag: String) {
+                check.text = getString(R.string.studio_download_update, tag)
+                check.background = actionBackground(PRIMARY, 8)
+                check.setTextColor(ON_FILL)
+                check.setOnClickListener { openUpdateRelease() }
+            }
+            lateinit var runCheck: () -> Unit
+            runCheck = {
+                check.text = getString(R.string.studio_checking_updates)
+                check.isEnabled = false
+                check.alpha = 0.48f
+                checkForUpdates { available, failed ->
+                    check.isEnabled = true
+                    check.alpha = 1f
+                    if (available != null) {
+                        applyAvailable(available)
+                    } else {
+                        check.text = getString(
+                            if (failed) R.string.studio_update_failed else R.string.studio_up_to_date,
+                        )
+                        check.setOnClickListener { runCheck() }
+                    }
+                }
+            }
+            if (updateTag != null) applyAvailable(updateTag!!) else check.setOnClickListener { runCheck() }
+            addView(check, block(8))
             addView(row().apply {
                 addView(action(R.string.studio_setup_guide) {
                     dialog.dismiss()
@@ -346,6 +389,40 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         dialog.setView(ScrollView(this).apply { addView(panel) })
         dialog.show()
+    }
+
+    private fun checkForUpdates(onResult: ((available: String?, failed: Boolean) -> Unit)? = null) {
+        val installed = installedVersion
+        Thread({
+            val latest = AppUpdates.fetchLatestTag()
+            val tag = latest.getOrNull()?.let { AppUpdates.availableTag(installed, it) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (tag != null) showUpdateAvailable(tag)
+                onResult?.invoke(tag, latest.isFailure && tag == null)
+            }
+        }, "FeatherCam update check").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun showUpdateAvailable(tag: String) {
+        updateTag = tag
+        updateButton?.apply {
+            text = getString(R.string.studio_update_available, tag)
+            visibility = View.VISIBLE
+        }
+    }
+
+    private fun openUpdateRelease() {
+        val tag = updateTag ?: return
+        val url = AppUpdates.releasePage(tag)
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (error: Exception) {
+            Toast.makeText(this, url, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun LinearLayout.cameraSwitch(title: Int, checked: Boolean?, change: (Boolean) -> CameraControls) {

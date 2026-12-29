@@ -1,6 +1,6 @@
 # Getting Started with FeatherCam
 
-This guide covers FeatherCam v0.4.0 on Windows 10 or 11 and Android 8.0 or later.
+This guide covers FeatherCam v0.4.1 on Windows 10 or 11 and Android 8.0 or later.
 
 ---
 
@@ -132,6 +132,8 @@ Phone audio travels inside the same USB or Wi-Fi connection as video. It stops w
 FeatherCam saves your desktop settings to `%APPDATA%\FeatherCam\config.json`. Enable **Auto-connect** to reconnect to the last connection when you launch FeatherCam. Enable **Start in tray** to launch with the main window hidden. Choose **Show window** from the tray menu or launch FeatherCam again. Minimize keeps the studio on the taskbar. Closing an active session keeps it running in the tray. To exit completely, choose **FeatherCam > Quit FeatherCam**.
 
 Choose **FeatherCam > Check for updates** to compare the desktop version with the latest published GitHub release. When an update is available, **View update** opens its release page.
+
+On Android, FeatherCam checks GitHub Releases each time it opens. If a newer release exists, an **Update vX.Y.Z** button appears in the top bar and opens its release page. You can also run the same check from **Settings → Check for updates**. Like the desktop app, the check only notifies you; install the new `FeatherCam-android.apk` from that page to update.
 
 ---
 

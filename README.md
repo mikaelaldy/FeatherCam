@@ -22,11 +22,11 @@ FeatherCam turns an Android phone into a DirectShow webcam on Windows 10 and 11.
 
 The image shows a running Windows build connected to the local mock sender. See [before and after screenshots and test results](docs/VALIDATION.md).
 
-## What's new in v0.4.0
+## What's new in v0.4.1
 
+- The Android app now checks GitHub Releases on launch. When an update exists, an **Update vX.Y.Z** button appears in the top bar and opens the release page. **Settings → Check for updates** runs the check on demand and shows whether FeatherCam is up to date.
 - Stream the phone microphone over the same USB or Wi-Fi connection. Choose the Windows output under **Play through**; route it through a virtual audio cable such as VB-CABLE to use the phone as a microphone in OBS, Zoom, or Discord.
 - Follow a live **USB setup** checklist with progress. Each step checks itself off, and **Install ADB** or **Install driver** handles missing tools without Scoop or other package managers.
-- On narrow windows, the guide banner moved below the viewfinder so install actions never push the preview out of view.
 
 ## Highlights
 

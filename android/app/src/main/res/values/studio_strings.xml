@@ -62,4 +62,11 @@
     <string name="studio_exposure">Exposure compensation</string>
     <string name="studio_format_aspect">%1$s · %2$s</string>
     <string name="studio_starting">Starting</string>
+    <string name="studio_update">Update</string>
+    <string name="studio_update_available">Update %1$s</string>
+    <string name="studio_check_updates">Check for updates</string>
+    <string name="studio_checking_updates">Checking GitHub Releases...</string>
+    <string name="studio_download_update">Download %1$s</string>
+    <string name="studio_up_to_date">FeatherCam is up to date</string>
+    <string name="studio_update_failed">Could not check for updates. Tap to retry.</string>
 </resources>
