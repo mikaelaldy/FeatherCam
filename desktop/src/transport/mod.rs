@@ -182,7 +182,7 @@ enum Intent {
 
 pub struct Receiver {
     shared: Arc<Mutex<Shared>>,
-    audio: audio::Handle,
+    audio: Option<audio::Handle>,
     stopping: Arc<AtomicBool>,
     intents: Option<SyncSender<Intent>>,
     usb_refresh: Option<SyncSender<()>>,
@@ -190,11 +190,28 @@ pub struct Receiver {
 }
 
 impl Receiver {
+    /// Starts the receiver without an audio output. Used by tests and headless callers.
     pub fn start(sink: Option<Box<dyn VirtualCameraSink>>, driver_registered: bool) -> Self {
+        Self::start_inner(sink, driver_registered, None)
+    }
+
+    /// Starts the receiver with the phone audio output engine for [device].
+    pub fn start_with_audio(
+        sink: Option<Box<dyn VirtualCameraSink>>,
+        driver_registered: bool,
+        device: Option<String>,
+    ) -> Self {
+        Self::start_inner(sink, driver_registered, Some(audio::start(device)))
+    }
+
+    fn start_inner(
+        sink: Option<Box<dyn VirtualCameraSink>>,
+        driver_registered: bool,
+        audio: Option<audio::Handle>,
+    ) -> Self {
         let mut state = Shared::default();
         state.snapshot.telemetry.driver_registered = driver_registered;
-        let audio = audio::start(None);
-        state.audio = Some(audio.clone());
+        state.audio = audio.clone();
         let shared = Arc::new(Mutex::new(state));
         let stopping = Arc::new(AtomicBool::new(false));
         let (intents, actions) = mpsc::sync_channel(32);
@@ -255,8 +272,10 @@ impl Receiver {
     pub fn snapshot(&self) -> Snapshot {
         let state = self.shared.lock().unwrap();
         let mut snapshot = state.snapshot.clone();
-        snapshot.audio = self.audio.status();
-        snapshot.telemetry.audio_level = self.audio.level();
+        if let Some(audio) = &self.audio {
+            snapshot.audio = audio.status();
+            snapshot.telemetry.audio_level = audio.level();
+        }
         snapshot.connection_error = state
             .network_error
             .as_ref()
@@ -289,11 +308,15 @@ impl Receiver {
 
     /// Choose the Windows output device for phone audio. `None` uses the system default.
     pub fn set_audio_output(&self, device: Option<String>) {
-        self.audio.set_device(device);
+        if let Some(audio) = &self.audio {
+            audio.set_device(device);
+        }
     }
 
     pub fn refresh_audio_devices(&self) {
-        self.audio.refresh_devices();
+        if let Some(audio) = &self.audio {
+            audio.refresh_devices();
+        }
     }
 
     pub fn set_auto_orientation(&self, enabled: bool) {

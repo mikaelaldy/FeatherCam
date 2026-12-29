@@ -97,11 +97,10 @@ impl Studio {
             ),
         };
         let registered = is_unity_capture_registered();
-        let receiver = Receiver::start(sink, registered);
+        let receiver = Receiver::start_with_audio(sink, registered, settings.audio_output.clone());
         receiver.set_transform(settings.transform());
         receiver.set_portrait_passthrough(settings.portrait_passthrough);
         receiver.set_auto_orientation(settings.auto_orientation);
-        receiver.set_audio_output(settings.audio_output.clone());
         if let Some(error) = sink_error {
             receiver.report_webcam_error(error);
         }
