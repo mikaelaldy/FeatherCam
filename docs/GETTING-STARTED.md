@@ -14,31 +14,33 @@ Reopen OBS, Zoom, Discord, or your browser if it was open when the webcam was re
 
 ### FFmpeg fallback
 
-FeatherCam uses Windows Media Foundation for hardware H.264 decoding on standard Windows 10 and 11. If Media Foundation is unavailable, FeatherCam automatically tries FFmpeg. On stripped Windows LTSC and N installations that lack media components, install `ffmpeg` on your `PATH`.
+FeatherCam uses Windows Media Foundation for hardware H.264 decoding on standard Windows 10 and 11. If Media Foundation is unavailable, FeatherCam automatically tries FFmpeg. On stripped Windows LTSC and N installations that lack media components, install `ffmpeg` on your `PATH`, then restart FeatherCam. The setup checklist shows this step only when Media Foundation is missing.
 
-Using [Scoop](https://scoop.sh/):
-```powershell
-scoop install ffmpeg
-```
-Or using `winget`:
+With `winget` (built into Windows 10 and 11):
 ```powershell
 winget install Gyan.FFmpeg
 ```
-Verify it is available by opening a fresh terminal and running `ffmpeg -version`.
+With [Scoop](https://scoop.sh/) if you already use it:
+```powershell
+scoop install ffmpeg
+```
+Or download a Windows build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add its `bin` folder to `PATH`. Verify with `ffmpeg -version` in a fresh terminal.
 
 ### Install `adb` for USB mode
 
-Install Android Platform Tools (`adb`) on the Windows PC for USB mode. With Scoop, run:
+You do not need Scoop, winget, or Android Studio. Pick whichever fits your PC:
 
-```powershell
-scoop install adb
-```
+- **FeatherCam downloads it for you:** click **Install ADB** in the setup checklist or the USB banner. FeatherCam downloads Google’s official Platform Tools into `%LOCALAPPDATA%\FeatherCam\platform-tools` and uses it right away. To remove it later, delete that folder.
+- **winget:** `winget install --id Google.PlatformTools -e`
+- **Scoop:** `scoop install adb`
+- **Android SDK or manual download:** install Platform Tools from Google and add its folder to `PATH`.
 
 FeatherCam automatically looks for `adb.exe` in these locations:
 
 - `PATH`
 - `%ANDROID_HOME%\platform-tools` or `%ANDROID_SDK_ROOT%\platform-tools`
 - `%LOCALAPPDATA%\Android\Sdk\platform-tools`
+- `%LOCALAPPDATA%\FeatherCam\platform-tools` (the **Install ADB** folder)
 - Scoop’s `apps\adb\current\platform-tools` and `apps\android-clt\current\platform-tools` folders under `%USERPROFILE%\scoop` or `%SCOOP%`
 
 ### Manage the virtual webcam driver manually
@@ -103,6 +105,28 @@ USB mode requires [Android Platform Tools (`adb`) on Windows](#install-adb-for-u
 2. Open **FeatherCam** on Windows, select **USB**, and pick your device (click **Refresh** if you just plugged it in).
 3. Click **Connect**. FeatherCam runs `adb forward` automatically and begins streaming.
 
+### Check USB setup progress
+
+While USB mode is selected, the inspector shows **USB setup · N of 6 ready** with a button to open the checklist. The same checklist is under **FeatherCam → Setup guide → USB**. Every step reads live status from your PC and phone and checks itself off when verified:
+
+1. **Install ADB on this PC** — checked when `adb` is found in PATH, the Android SDK, FeatherCam's own tools folder, or Scoop folders. **Install ADB** downloads Google's Platform Tools with no package manager required; winget and Scoop commands are listed as alternatives.
+2. **Install the virtual webcam driver** — checked when the FeatherCam filter is registered. **Install driver** runs the bundled installer and downloads the verified filter if needed.
+3. **Install a video decoder** — checked when Windows Media Foundation or FFmpeg can decode video. If both are missing, the step shows the `winget install Gyan.FFmpeg` command with a Scoop alternative. Restart FeatherCam after installing.
+4. **Turn on USB debugging and plug in your phone** — checked when `adb` lists your phone as authorized. An unauthorized or offline phone shows the exact prompt to answer.
+5. **Start the phone camera and connect** — checked when the phone streams to FeatherCam. The step includes **Connect** once step 4 passes.
+6. **Choose FeatherCam in your recording app** — checked when OBS, Zoom, or another app opens the virtual webcam.
+
+The first unfinished step is marked **Next step** with its fix. Steps that are already done stay checked even if an earlier one needs attention.
+
+### Use the phone as a microphone
+
+1. On your phone, allow microphone access when FeatherCam asks during the first **Start camera** after updating the Android app. If you missed the prompt, enable **Microphone** for FeatherCam in Android Settings.
+2. On Windows, install [VB-CABLE](https://vb-audio.com/Cable/) once. It creates a virtual playback device, `CABLE Input`, and a virtual recording device, `CABLE Output`.
+3. In FeatherCam, turn on **Phone mic** under **Microphone** and set **Play through** to `CABLE Input`. The level bar moves when the phone hears sound.
+4. In OBS, Zoom, Discord, or Teams, choose `CABLE Output` as the microphone. In OBS you can add it as an **Audio Input Capture** source.
+
+Phone audio travels inside the same USB or Wi-Fi connection as video. It stops when you turn **Phone mic** off, disconnect, or stop the phone camera. Without a virtual cable, **Play through** still sends phone audio to your speakers or headphones.
+
 ### Reuse your settings
 
 FeatherCam saves your desktop settings to `%APPDATA%\FeatherCam\config.json`. Enable **Auto-connect** to reconnect to the last connection when you launch FeatherCam. Enable **Start in tray** to launch with the main window hidden. Choose **Show window** from the tray menu or launch FeatherCam again. Minimize keeps the studio on the taskbar. Closing an active session keeps it running in the tray. To exit completely, choose **FeatherCam > Quit FeatherCam**.
@@ -139,9 +163,13 @@ With the driver installed and FeatherCam running, you can select the webcam befo
 | Symptom | Cause & Fix |
 | :--- | :--- |
 | **FeatherCam does not appear in the camera list** | Click **Install driver** or run `driver\install.ps1` as Administrator, then reopen your video app. |
-| **Desktop banner says `ffmpeg` not found** | Install `ffmpeg` (`scoop install ffmpeg`) and restart FeatherCam so it picks up the updated `PATH`. |
+| **Desktop banner says `ffmpeg` not found** | Install `ffmpeg` with `winget install Gyan.FFmpeg` (or `scoop install ffmpeg`) and restart FeatherCam so it picks up the updated `PATH`. |
+| **Install ADB fails** | Check the internet connection and click **Install ADB** again, or run `winget install --id Google.PlatformTools -e` in a terminal, then click **Refresh** in FeatherCam. |
 | **USB device list is empty** | Verify `adb devices` shows your phone as `device` (not `unauthorized`). Unlock your phone and accept the USB debugging dialog, and make sure you are using a data cable (not charge-only). |
 | **Wi-Fi cannot connect** | Confirm both phone and laptop are on the same Wi-Fi network (not Guest isolation), and allow `feathercam.exe` through Windows Defender Firewall for Private networks. |
 | **Image is sideways or mirrored** | Use **Rotate 90°**, **Mirror H**, or **Flip V** in the desktop **Framing** controls. |
 | **High latency on Wi-Fi** | Lower bitrate from `8–12 Mbps` to `4–6 Mbps`, switch to 5 GHz Wi-Fi, or switch to **USB** mode. |
 | **Cable bumped mid-recording** | Leave OBS/Zoom open — FeatherCam holds the webcam alive with a `Reconnecting...` card and resumes automatically within ~1–2 seconds of replugging. |
+| **Phone mic shows an Android permission message** | Allow microphone access for FeatherCam in Android Settings, then toggle **Phone mic** off and on or reconnect. |
+| **Phone mic is silent in OBS or Zoom** | Set **Play through** to your virtual cable's input (for example `CABLE Input`) and choose the matching cable output (`CABLE Output`) as the microphone in the app. |
+| **Phone mic option says to update the app** | Install the matching FeatherCam Android APK from the same release as the desktop app. |

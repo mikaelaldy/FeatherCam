@@ -816,10 +816,21 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun askForCamera() {
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+        val needed = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            needed += Manifest.permission.CAMERA
+        }
+        val preferences = getPreferences(MODE_PRIVATE)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED &&
+            !preferences.getBoolean("asked_for_microphone", false)
+        ) {
+            preferences.edit().putBoolean("asked_for_microphone", true).apply()
+            needed += Manifest.permission.RECORD_AUDIO
+        }
+        if (needed.isEmpty()) {
             askForNotifications()
         } else {
-            requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION)
+            requestPermissions(needed.toTypedArray(), CAMERA_PERMISSION)
         }
     }
 
@@ -839,10 +850,14 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, results)
         when (requestCode) {
-            CAMERA_PERMISSION -> if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                askForNotifications()
-            } else {
-                render(state.copy(error = getString(R.string.studio_camera_permission)))
+            CAMERA_PERMISSION -> {
+                val camera = permissions.indexOf(Manifest.permission.CAMERA)
+                val granted = camera < 0 || results.getOrNull(camera) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    askForNotifications()
+                } else {
+                    render(state.copy(error = getString(R.string.studio_camera_permission)))
+                }
             }
             NOTIFICATION_PERMISSION -> if (results.isNotEmpty()) startStreaming()
         }

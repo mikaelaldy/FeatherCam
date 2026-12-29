@@ -26,6 +26,7 @@ fn fragmented_stream_handles_all_types_and_clean_eof() {
         MessageType::H264Delta,
         MessageType::ControlJson,
         MessageType::Heartbeat,
+        MessageType::AudioPcm,
     ];
     let frames: Vec<_> = types
         .into_iter()
@@ -33,7 +34,7 @@ fn fragmented_stream_handles_all_types_and_clean_eof() {
         .map(|(i, msg_type)| Frame {
             msg_type,
             timestamp_ms: (u32::MAX - 1).wrapping_add(i as u32),
-            payload: vec![0x78; 4 - i],
+            payload: vec![0x78; i + 1],
         })
         .collect();
     let mut encoded = Fragmented(Vec::new());
@@ -140,6 +141,10 @@ fn client_controls_match_the_wire_schema() {
             ClientControl::SetBlackout { enabled: true },
             json!({"op": "set_blackout", "enabled": true}),
         ),
+        (
+            ClientControl::SetMicrophone { enabled: true },
+            json!({"op": "set_microphone", "enabled": true}),
+        ),
     ];
     for (control, wire) in commands {
         assert_eq!(
@@ -157,7 +162,7 @@ fn client_controls_match_the_wire_schema() {
 fn server_controls_match_the_wire_schema() {
     let wire = json!({
         "op": "capabilities", "active_camera_id": "0", "width": 1280, "height": 720,
-        "fps": 60, "bitrate_kbps": 5000, "battery_pct": 84,
+        "fps": 60, "bitrate_kbps": 5000, "battery_pct": 84, "microphone": false,
         "cameras": [{"id": "0", "facing": "back", "label": "Back Wide", "max_zoom": 8.0, "has_torch": true}]
     });
     let capabilities: ServerControl = serde_json::from_value(wire.clone()).unwrap();
@@ -182,16 +187,50 @@ fn server_controls_match_the_wire_schema() {
             bitrate_kbps: 5000,
             battery_pct: 84,
             output_rotation: None,
+            microphone: false,
         }
     );
     assert_eq!(serde_json::to_value(capabilities).unwrap(), wire);
 
     let mut extended = wire;
     extended["output_rotation"] = json!(90);
+    extended["microphone"] = json!(true);
     extended["cameras"][0]["has_focus_lock"] = json!(false);
     extended["cameras"][0]["exposure_range"] = json!([-3, 3]);
     let capabilities: ServerControl = serde_json::from_value(extended.clone()).unwrap();
     assert_eq!(serde_json::to_value(capabilities).unwrap(), extended);
+
+    let mut legacy = extended.clone();
+    legacy.as_object_mut().unwrap().remove("microphone");
+    let capabilities: ServerControl = serde_json::from_value(legacy).unwrap();
+    assert!(matches!(
+        capabilities,
+        ServerControl::Capabilities {
+            microphone: false,
+            ..
+        }
+    ));
+
+    let wire = json!({"op": "microphone_status", "enabled": true});
+    assert_eq!(
+        serde_json::from_value::<ServerControl>(wire.clone()).unwrap(),
+        ServerControl::MicrophoneStatus {
+            enabled: true,
+            message: None
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(ServerControl::MicrophoneStatus {
+            enabled: false,
+            message: Some("Allow microphone access".into()),
+        })
+        .unwrap(),
+        json!({
+            "op": "microphone_status",
+            "enabled": false,
+            "message": "Allow microphone access"
+        })
+    );
 
     let wire = r#"{"op":"status","ok":false,"message":"Torch unavailable"}"#;
     let status = ServerControl::from_json(wire.as_bytes()).unwrap();

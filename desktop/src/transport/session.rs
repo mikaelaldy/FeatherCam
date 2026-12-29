@@ -285,6 +285,7 @@ fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
                     bitrate_kbps,
                     battery_pct,
                     output_rotation,
+                    microphone,
                 }) => {
                     if !(2..=4096).contains(&width)
                         || !(2..=4096).contains(&height)
@@ -319,9 +320,14 @@ fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
                         fps,
                         bitrate_kbps,
                         output_rotation,
+                        microphone,
                     });
                     shared.snapshot.telemetry.battery_pct =
                         (battery_pct <= 100).then_some(battery_pct);
+                    shared.snapshot.telemetry.audio_available = Some(microphone);
+                    if !microphone {
+                        shared.snapshot.telemetry.audio_enabled = false;
+                    }
                     shared.last_peer_activity = Some(now);
                     if first {
                         tracing::info!(mode = ?shared.snapshot.telemetry.transport_mode, width, height, fps, "Phone handshake completed");
@@ -336,10 +342,31 @@ fn read_loop(shared: &Mutex<Shared>, stream: &TcpStream) -> io::Result<()> {
                         shared.phone_error = Some(message);
                     }
                 }
+                Ok(ServerControl::MicrophoneStatus { enabled, message }) => {
+                    shared.last_peer_activity = Some(now);
+                    let telemetry = &mut shared.snapshot.telemetry;
+                    telemetry.audio_enabled = enabled;
+                    telemetry.audio_error = message.clone();
+                    if let Some(message) = message {
+                        tracing::warn!(%message, "Phone microphone unavailable");
+                    }
+                    if !enabled && let Some(audio) = &shared.audio {
+                        audio.clear();
+                    }
+                }
                 Err(error) => {
                     tracing::debug!(%error, "unrecognized phone control");
                 }
             },
+            MessageType::AudioPcm => {
+                if frame.payload.is_empty() {
+                    continue;
+                }
+                shared.last_peer_activity = Some(now);
+                if let Some(audio) = &shared.audio {
+                    audio.push(&frame.payload);
+                }
+            }
             _ => {
                 if frame.payload.is_empty() {
                     continue;

@@ -135,6 +135,9 @@ fn adb_path() -> PathBuf {
         ) {
             return path;
         }
+        if let Some(path) = feathercam_adb(std::env::var_os("LOCALAPPDATA")) {
+            return path;
+        }
         PathBuf::from("adb.exe")
     }
     #[cfg(not(windows))]
@@ -146,6 +149,17 @@ fn adb_path() -> PathBuf {
             .find(|file| file.is_file())
             .unwrap_or_else(|| PathBuf::from("adb"))
     }
+}
+
+/// Platform Tools installed by FeatherCam's own `Install ADB` button.
+#[cfg(windows)]
+fn feathercam_adb(local_app_data: Option<OsString>) -> Option<PathBuf> {
+    let directory = local_app_data.filter(|directory| !directory.is_empty())?;
+    let adb = PathBuf::from(directory)
+        .join("FeatherCam")
+        .join("platform-tools")
+        .join("adb.exe");
+    adb.is_file().then_some(adb)
 }
 
 #[cfg(windows)]
@@ -623,6 +637,24 @@ mod tests {
             windows_adb_path(None, None, None, Some(local_sdk), None, None),
             Some(local.join("adb.exe"))
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_adb_downloaded_into_feathercams_own_folder() {
+        let root =
+            std::env::temp_dir().join(format!("feathercam-owned-adb-{}", std::process::id()));
+        let local = root.join("local");
+        let adb = local
+            .join("FeatherCam")
+            .join("platform-tools")
+            .join("adb.exe");
+        assert_eq!(feathercam_adb(Some(local.clone().into_os_string())), None);
+        std::fs::create_dir_all(adb.parent().unwrap()).unwrap();
+        std::fs::write(&adb, []).unwrap();
+        assert_eq!(feathercam_adb(Some(local.into_os_string())), Some(adb));
+        assert_eq!(feathercam_adb(None), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 

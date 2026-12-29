@@ -1,5 +1,6 @@
 package com.feathercam
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -7,6 +8,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.SurfaceTexture
 import android.os.BatteryManager
@@ -43,6 +45,7 @@ class StreamService : Service() {
     private var lastSync = 0L
     private var lastEncoderRecovery: Long? = null
     private var encoderFailure: ((Exception) -> Unit)? = null
+    private var microphone: MicrophoneCapture? = null
     private var previewSize: Size? = null
     private var errorMessage: String? = null
     @Volatile private var startToken = 0
@@ -172,7 +175,17 @@ class StreamService : Service() {
             try {
                 val notice = notification(if (snapshot.connected) "Connected" else "Waiting")
                 if (Build.VERSION.SDK_INT >= 30) {
-                    startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+                    val microphoneType =
+                        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        } else {
+                            0
+                        }
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notice,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or microphoneType,
+                    )
                 } else {
                     startForeground(NOTIFICATION_ID, notice)
                 }
@@ -248,7 +261,7 @@ class StreamService : Service() {
             onConnectionChanged = {
                 worker.post {
                     if (server !== listener) return@post
-                    if (listener.connected) requestSync()
+                    if (listener.connected) requestSync() else stopMicrophone(notify = false)
                     publishState()
                 }
             },
@@ -311,6 +324,7 @@ class StreamService : Service() {
                     setBlackout(command.enabled)
                     reply(true, if (blackout) "Blackout enabled" else "Blackout disabled")
                 }
+                is Command.SetMicrophone -> setMicrophone(command.enabled)
             }
         } catch (error: Exception) {
             Diagnostics.record("Could not apply desktop control (${command.javaClass.simpleName})", error)
@@ -461,6 +475,61 @@ class StreamService : Service() {
         publishState()
     }
 
+    private fun setMicrophone(enabled: Boolean) {
+        if (!enabled) {
+            stopMicrophone(notify = true)
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            val message = "Allow microphone access for FeatherCam in Android Settings, then reconnect."
+            server?.send(Protocol.json(Protocol.microphoneStatus(false, message)))
+            return
+        }
+        if (microphone?.isRunning == true) {
+            server?.send(Protocol.json(Protocol.microphoneStatus(true)))
+            return
+        }
+        lateinit var capture: MicrophoneCapture
+        capture = MicrophoneCapture(
+            onFrame = { frame -> worker.post { if (microphone === capture) server?.sendAudio(frame) } },
+            onStopped = { error ->
+                worker.post {
+                    if (microphone === capture) {
+                        microphone = null
+                        val message = when (error) {
+                            null -> null
+                            is SecurityException -> "Restart the phone camera after allowing microphone access."
+                            else -> "Phone microphone stopped. ${error.message.orEmpty()}".trim()
+                        }
+                        server?.send(Protocol.json(Protocol.microphoneStatus(false, message)))
+                        publishState()
+                    }
+                }
+            },
+        )
+        try {
+            capture.start()
+            microphone = capture
+            Diagnostics.record("Phone microphone started")
+            server?.send(Protocol.json(Protocol.microphoneStatus(true)))
+        } catch (error: Exception) {
+            Diagnostics.record("Could not start the phone microphone", error)
+            val message = when (error) {
+                is SecurityException -> "Allow microphone access, then restart the phone camera."
+                else -> error.message ?: "Could not start the phone microphone"
+            }
+            server?.send(Protocol.json(Protocol.microphoneStatus(false, message)))
+        }
+    }
+
+    private fun stopMicrophone(notify: Boolean) {
+        val capture = microphone ?: return
+        microphone = null
+        capture.stop()
+        Diagnostics.record("Phone microphone stopped")
+        if (notify) server?.send(Protocol.json(Protocol.microphoneStatus(false)))
+    }
+
     private fun executeLocally(action: () -> Unit) {
         try {
             action()
@@ -506,6 +575,7 @@ class StreamService : Service() {
         changing = false
         encoderFailure = null
         try {
+            stopMicrophone(notify = false)
             server?.close()
             server = null
             discovery?.close()

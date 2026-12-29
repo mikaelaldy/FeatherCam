@@ -75,6 +75,24 @@ class StreamServerTest {
     }
 
     @Test(timeout = 2000)
+    fun audioKeepsOnlyTheLatestChunksAndSharesTheQueueWithVideo() {
+        val peer = StreamServer.Peer(Socket())
+        try {
+            val config = frame(Protocol.CONFIG)
+            val keyframe = frame(Protocol.IDR)
+            peer.resetVideo(config)
+            peer.offerVideo(keyframe)
+            val audio = (0 until 6).map { Protocol.Frame(Protocol.AUDIO, it.toLong(), byteArrayOf(1)) }
+            audio.forEach { peer.offerAudio(it) }
+            assertSame(config, peer.take())
+            for (expected in audio.drop(2)) assertSame(expected, peer.take())
+            assertSame(keyframe, peer.take())
+        } finally {
+            peer.close()
+        }
+    }
+
+    @Test(timeout = 2000)
     fun priorityOverflowClosesTheSocketAndReleasesTheWriter() {
         val socket = Socket()
         val peer = StreamServer.Peer(socket)

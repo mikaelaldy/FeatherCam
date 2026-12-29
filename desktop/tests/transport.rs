@@ -468,6 +468,7 @@ fn capabilities(stream: &mut TcpStream, (width, height): (u32, u32)) -> std::io:
             bitrate_kbps: 4000,
             battery_pct: 84,
             output_rotation: None,
+            microphone: false,
         },
     )
 }

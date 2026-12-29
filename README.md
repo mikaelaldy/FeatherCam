@@ -38,6 +38,8 @@ The image shows a running Windows build connected to the local mock sender. See 
 - **Recording-safe reconnect:** Unplugging the cable or hitting a Wi-Fi blip switches the virtual camera smoothly to a 30 fps standby card and reconnects automatically without crashing or dropping the webcam in OBS or Zoom.
 - **Portrait framing:** Rotate the Windows preview and webcam together. The default webcam mode fits portrait into a landscape frame. Matching custom DirectShow formats can use portrait passthrough. See [portrait setup](docs/GETTING-STARTED.md#record-a-portrait-shot).
 - **System tray background mode:** Close the desktop window to hide it to the Windows tray while streaming continues with zero UI texture overhead.
+- **Phone microphone on the same cable:** Turn on **Phone mic** and pick a Windows output under **Play through**. Choose a virtual audio cable such as VB-CABLE's `CABLE Input` to use the phone as a microphone in OBS, Zoom, or Discord. A live level bar shows the incoming sound.
+- **Guided USB setup:** The setup guide shows a live checklist with progress: install ADB, register the webcam driver, install a decoder, authorize the phone, start the phone camera, and pick FeatherCam in your app. Each step checks itself off as FeatherCam verifies it. **Install ADB** and **Install driver** download and set up what is missing without needing Scoop, winget, or Android Studio.
 
 ## Quick Start (5 Minutes)
 
@@ -63,11 +65,12 @@ adb install -r .\FeatherCam-android.apk
 1. Open **FeatherCam** on your phone and tap **Start camera**.
 2. Launch **FeatherCam** on Windows (`feathercam.exe`).
 3. Select a connection mode, then click **Connect**.
-   - **USB** requires Android Platform Tools (`adb`) on the PC. With Scoop, run `scoop install adb`. On the phone, enable **USB debugging** in **Developer options**, connect with a data-capable USB cable, and tap **Allow** on the *“Allow USB debugging?”* prompt. Select your phone in FeatherCam.
+   - **USB** requires Android Platform Tools (`adb`) on the PC. Click **Install ADB** in FeatherCam or run `winget install --id Google.PlatformTools -e` (Scoop: `scoop install adb`). On the phone, enable **USB debugging** in **Developer options**, connect with a data-capable USB cable, and tap **Allow** on the *“Allow USB debugging?”* prompt. Select your phone in FeatherCam. The **USB setup** checklist in the inspector and Setup guide tracks each step and shows what is still missing.
    - **Wi-Fi** requires neither USB debugging nor `adb`. Put both devices on the same local network, then select your phone or enter its `IP:47470`.
 4. In OBS Studio, Zoom, Discord, or your browser, select **FeatherCam**.
+5. Optional: for phone audio, open **FeatherCam → Setup guide → Webcam & tips**, turn on **Phone mic**, and route it through a virtual audio cable. See [phone microphone](docs/GETTING-STARTED.md#use-the-phone-as-a-microphone).
 
-For USB mode, FeatherCam automatically checks `PATH`, `%ANDROID_HOME%\platform-tools`, `%ANDROID_SDK_ROOT%\platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools`, and the `apps\adb\current\platform-tools` and `apps\android-clt\current\platform-tools` folders under `%USERPROFILE%\scoop` or `%SCOOP%`.
+For USB mode, FeatherCam automatically checks `PATH`, `%ANDROID_HOME%\platform-tools`, `%ANDROID_SDK_ROOT%\platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools`, `%LOCALAPPDATA%\FeatherCam\platform-tools` (used by **Install ADB**), and the `apps\adb\current\platform-tools` and `apps\android-clt\current\platform-tools` folders under `%USERPROFILE%\scoop` or `%SCOOP%`.
 
 ## Architecture
 
@@ -81,15 +84,15 @@ For USB mode, FeatherCam automatically checks `PATH`, `%ANDROID_HOME%\platform-t
      ▼  9-Byte Framed Binary + JSON Control Stream (TCP port 47470)
      ├── USB:   adb forward from a temporary Windows port to phone port 47470
      └── Wi-Fi: mDNS (`_feathercam._tcp`) discovery or direct IP:port
-     │
+     │   also: PCM s16le 48 kHz mono microphone frames (msg type 0x06)
      ▼
 [Windows 10/11 — Native Rust Desktop App]
   Transport Manager (auto-reconnect, heartbeat, anti-latency frame dropper)
      │
-     ▼
-  H.264 Decoder (Windows Media Foundation hardware decoding, FFmpeg fallback)
-     │
-     ├──► UnityCaptureSink (Named Shared Memory → FeatherCam DirectShow Webcam)
+     ├──► H.264 Decoder (Media Foundation hardware decoding, FFmpeg fallback)
+     │       │
+     │       └──► UnityCaptureSink (Named Shared Memory → FeatherCam DirectShow Webcam)
+     ├──► Audio output (chosen Windows device, e.g. virtual cable input)
      └──► egui / eframe Studio UI + Windows System Tray
 ```
 

@@ -72,6 +72,7 @@ class ProtocolTest {
             parse("""{"op":"set_control","af_lock":true,"ae_lock":null,"ev_comp":-2,"zoom":1.5,"torch":false}"""))
         assertEquals(Command.RequestKeyframe, parse("""{"op":"request_keyframe"}"""))
         assertEquals(Command.SetBlackout(false), parse("""{"op":"set_blackout","enabled":false}"""))
+        assertEquals(Command.SetMicrophone(true), parse("""{"op":"set_microphone","enabled":true}"""))
         assertThrows(IllegalArgumentException::class.java) {
             parse("""{"op":"set_format","width":1920,"height":1080,"fps":30.5,"bitrate_kbps":6000}""")
         }
@@ -88,6 +89,7 @@ class ProtocolTest {
         assertEquals("3", message.getString("active_camera_id"))
         assertEquals(84, message.getInt("battery_pct"))
         assertEquals(5000, message.getInt("bitrate_kbps"))
+        assertTrue(message.getBoolean("microphone"))
         assertEquals("Téléphoto", message.getJSONArray("cameras").getJSONObject(0).getString("label"))
         val mode = message.getJSONArray("cameras").getJSONObject(0)
             .getJSONArray("supported_formats").getJSONArray(0)
@@ -96,6 +98,13 @@ class ProtocolTest {
         assertEquals("status", status.getString("op"))
         assertFalse(status.getBoolean("ok"))
         assertEquals("Torch unavailable", status.getString("message"))
+        val microphone = roundTripJson(Protocol.microphoneStatus(true))
+        assertEquals("microphone_status", microphone.getString("op"))
+        assertEquals(true, microphone.getBoolean("enabled"))
+        assertFalse(microphone.has("message"))
+        val stopped = roundTripJson(Protocol.microphoneStatus(false, "Allow microphone access"))
+        assertEquals(false, stopped.getBoolean("enabled"))
+        assertEquals("Allow microphone access", stopped.getString("message"))
     }
 
     private fun parse(json: String) = Protocol.parseControl(

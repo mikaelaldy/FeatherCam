@@ -29,6 +29,9 @@ pub enum ClientControl {
     SetBlackout {
         enabled: bool,
     },
+    SetMicrophone {
+        enabled: bool,
+    },
 }
 
 impl ClientControl {
@@ -67,10 +70,18 @@ pub enum ServerControl {
         battery_pct: u8,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_rotation: Option<u16>,
+        /// The phone app can stream its microphone when asked with `set_microphone`.
+        #[serde(default)]
+        microphone: bool,
     },
     Status {
         ok: bool,
         message: String,
+    },
+    MicrophoneStatus {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
 }
 

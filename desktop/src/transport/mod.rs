@@ -6,6 +6,7 @@ mod session;
 pub use devices::{UsbDevice, WifiDevice, manual_address};
 
 use crate::{
+    audio,
     decoder::{DecodedFrame, DecoderBackend},
     protocol::{CameraCapability, ClientControl},
     vcam::{FrameTransform, VirtualCameraSink},
@@ -73,6 +74,14 @@ pub struct Telemetry {
     pub native_decoder_available: Option<bool>,
     pub adb_available: Option<bool>,
     pub last_error: Option<String>,
+    /// Whether the connected phone app can stream its microphone.
+    pub audio_available: Option<bool>,
+    /// The phone confirmed that its microphone is streaming.
+    pub audio_enabled: bool,
+    /// Smoothed input level from the phone microphone, 0.0 to 1.0.
+    pub audio_level: f32,
+    /// The phone could not start or keep streaming its microphone.
+    pub audio_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +93,7 @@ pub struct PhoneCapabilities {
     pub fps: u32,
     pub bitrate_kbps: u32,
     pub output_rotation: Option<u16>,
+    pub microphone: bool,
 }
 
 impl PhoneCapabilities {
@@ -111,6 +121,7 @@ pub struct Snapshot {
     pub wifi_error: Option<String>,
     pub connection_error: Option<String>,
     pub preview: Option<Arc<DecodedFrame>>,
+    pub audio: audio::Status,
 }
 
 #[derive(Default)]
@@ -129,6 +140,7 @@ struct Shared {
     pings: VecDeque<(u32, Instant)>,
     last_peer_activity: Option<Instant>,
     rtt: Option<Duration>,
+    audio: Option<audio::Handle>,
 }
 
 impl Shared {
@@ -153,6 +165,12 @@ impl Shared {
         self.rtt = None;
         self.decoder_error = None;
         self.phone_error = None;
+        self.snapshot.telemetry.audio_available = None;
+        self.snapshot.telemetry.audio_enabled = false;
+        self.snapshot.telemetry.audio_error = None;
+        if let Some(audio) = &self.audio {
+            audio.clear();
+        }
     }
 }
 
@@ -164,6 +182,7 @@ enum Intent {
 
 pub struct Receiver {
     shared: Arc<Mutex<Shared>>,
+    audio: audio::Handle,
     stopping: Arc<AtomicBool>,
     intents: Option<SyncSender<Intent>>,
     usb_refresh: Option<SyncSender<()>>,
@@ -174,6 +193,8 @@ impl Receiver {
     pub fn start(sink: Option<Box<dyn VirtualCameraSink>>, driver_registered: bool) -> Self {
         let mut state = Shared::default();
         state.snapshot.telemetry.driver_registered = driver_registered;
+        let audio = audio::start(None);
+        state.audio = Some(audio.clone());
         let shared = Arc::new(Mutex::new(state));
         let stopping = Arc::new(AtomicBool::new(false));
         let (intents, actions) = mpsc::sync_channel(32);
@@ -223,6 +244,7 @@ impl Receiver {
         ];
         Self {
             shared,
+            audio,
             stopping,
             intents: Some(intents),
             usb_refresh: Some(usb_refresh),
@@ -233,6 +255,8 @@ impl Receiver {
     pub fn snapshot(&self) -> Snapshot {
         let state = self.shared.lock().unwrap();
         let mut snapshot = state.snapshot.clone();
+        snapshot.audio = self.audio.status();
+        snapshot.telemetry.audio_level = self.audio.level();
         snapshot.connection_error = state
             .network_error
             .as_ref()
@@ -261,6 +285,15 @@ impl Receiver {
 
     pub fn refresh_usb(&self) {
         let _ = self.usb_refresh.as_ref().unwrap().try_send(());
+    }
+
+    /// Choose the Windows output device for phone audio. `None` uses the system default.
+    pub fn set_audio_output(&self, device: Option<String>) {
+        self.audio.set_device(device);
+    }
+
+    pub fn refresh_audio_devices(&self) {
+        self.audio.refresh_devices();
     }
 
     pub fn set_auto_orientation(&self, enabled: bool) {

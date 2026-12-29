@@ -18,6 +18,7 @@ internal object Protocol {
     const val DELTA = 0x03
     const val CONTROL = 0x04
     const val HEARTBEAT = 0x05
+    const val AUDIO = 0x06
     private const val UINT_MASK = 0xffff_ffffL
 
     data class Frame(val type: Int, val timestampMs: Long, val payload: ByteArray)
@@ -56,12 +57,17 @@ internal object Protocol {
     fun status(ok: Boolean, message: String): JSONObject = JSONObject()
         .put("op", "status").put("ok", ok).put("message", message)
 
+    fun microphoneStatus(enabled: Boolean, message: String? = null): JSONObject = JSONObject()
+        .put("op", "microphone_status").put("enabled", enabled)
+        .apply { if (message != null) put("message", message) }
+
     fun capabilities(
         cameras: List<CameraCapability>,
         cameraId: String,
         format: StreamFormat,
         batteryPct: Int,
         outputRotation: Int? = null,
+        microphone: Boolean = true,
     ): JSONObject = JSONObject()
         .put("op", "capabilities")
         .put("cameras", JSONArray(cameras.map { camera ->
@@ -85,6 +91,7 @@ internal object Protocol {
         .put("bitrate_kbps", format.bitrateKbps)
         .put("battery_pct", batteryPct)
         .put("output_rotation", outputRotation)
+        .put("microphone", microphone)
 
     fun parseControl(frame: Frame): Command {
         require(frame.type == CONTROL)
@@ -108,6 +115,7 @@ internal object Protocol {
             ))
             "request_keyframe" -> Command.RequestKeyframe
             "set_blackout" -> Command.SetBlackout(body.field("enabled"))
+            "set_microphone" -> Command.SetMicrophone(body.field("enabled"))
             else -> throw IllegalArgumentException("Unknown control operation: $op")
         }
     }
@@ -147,6 +155,7 @@ internal sealed interface Command {
     data class SetControl(val controls: CameraControls) : Command
     data object RequestKeyframe : Command
     data class SetBlackout(val enabled: Boolean) : Command
+    data class SetMicrophone(val enabled: Boolean) : Command
 }
 
 internal data class StreamFormat(val width: Int, val height: Int, val fps: Int, val bitrateKbps: Int) {

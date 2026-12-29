@@ -72,6 +72,8 @@ pub struct Config {
     pub auto_orientation: bool,
     pub auto_connect: bool,
     pub start_minimized: bool,
+    pub phone_microphone: bool,
+    pub audio_output: Option<String>,
 }
 
 impl Default for Config {
@@ -91,6 +93,8 @@ impl Default for Config {
             auto_orientation: false,
             auto_connect: true,
             start_minimized: false,
+            phone_microphone: false,
+            audio_output: None,
         }
     }
 }
@@ -238,6 +242,8 @@ mod tests {
             auto_orientation: true,
             auto_connect: false,
             start_minimized: true,
+            phone_microphone: true,
+            audio_output: Some("CABLE Input".into()),
         };
         config.save(&path).unwrap();
         let json = fs::read_to_string(&path).unwrap();

@@ -1,3 +1,4 @@
+mod adb;
 mod controls;
 mod driver;
 mod guide;
@@ -28,6 +29,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver as InstallReceiver, TryRecvError},
     },
     time::{Duration, Instant},
 };
@@ -58,8 +60,11 @@ pub struct Studio {
     restored_session: Option<u64>,
     restore_pending: bool,
     restore_format_after_camera: Option<(String, Instant)>,
+    microphone_requested: Option<(u64, bool)>,
     installer: Option<PathBuf>,
     installer_error: bool,
+    adb_install: Option<InstallReceiver<Result<PathBuf, String>>>,
+    adb_install_error: Option<String>,
     next_driver_check: Instant,
     usb: Option<String>,
     wifi: Option<String>,
@@ -96,6 +101,7 @@ impl Studio {
         receiver.set_transform(settings.transform());
         receiver.set_portrait_passthrough(settings.portrait_passthrough);
         receiver.set_auto_orientation(settings.auto_orientation);
+        receiver.set_audio_output(settings.audio_output.clone());
         if let Some(error) = sink_error {
             receiver.report_webcam_error(error);
         }
@@ -115,12 +121,15 @@ impl Studio {
             restored_session: None,
             restore_pending: false,
             restore_format_after_camera: None,
+            microphone_requested: None,
             installer: if registered {
                 None
             } else {
                 driver::find_installer()
             },
             installer_error: false,
+            adb_install: None,
+            adb_install_error: None,
             next_driver_check: Instant::now() + Duration::from_secs(2),
             wifi: None,
             input_error: None,
@@ -330,6 +339,75 @@ impl Studio {
         self.restore_format_after_camera = None;
         if let Some(command) = saved_format(&self.settings, info) {
             self.receiver.send_control(command);
+        }
+    }
+
+    fn sync_microphone(&mut self, snapshot: &Snapshot) {
+        let Some(info) = &snapshot.capabilities else {
+            self.microphone_requested = None;
+            return;
+        };
+        if snapshot.telemetry.connection_state != ConnectionState::Connected {
+            return;
+        }
+        let supported = info.microphone;
+        let want = self.settings.phone_microphone && supported;
+        if self.microphone_requested == Some((snapshot.session_id, want)) {
+            return;
+        }
+        self.microphone_requested = Some((snapshot.session_id, want));
+        if supported {
+            self.receiver
+                .send_control(ClientControl::SetMicrophone { enabled: want });
+        }
+    }
+
+    pub(super) fn adb_installing(&self) -> bool {
+        self.adb_install.is_some()
+    }
+
+    pub(super) fn start_adb_install(&mut self) {
+        if self.adb_install.is_some() {
+            return;
+        }
+        self.adb_install_error = None;
+        let (send, receive) = mpsc::channel();
+        self.adb_install = Some(receive);
+        let _ = std::thread::Builder::new()
+            .name("feathercam-adb-install".into())
+            .spawn(move || {
+                let _ = send.send(adb::install());
+            });
+    }
+
+    fn poll_adb_install(&mut self) {
+        let result = match &self.adb_install {
+            Some(pending) => match pending.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err("The ADB download stopped unexpectedly.".into()))
+                }
+            },
+            None => None,
+        };
+        if let Some(result) = result {
+            self.adb_install = None;
+            match result {
+                Ok(_) => {
+                    self.adb_install_error = None;
+                    self.receiver.refresh_usb();
+                }
+                Err(error) => self.adb_install_error = Some(error),
+            }
+        }
+    }
+
+    fn setup_progress(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
+        if self.settings.transport_mode == TransportMode::Usb
+            && guide::show_usb_progress(ui, snapshot)
+        {
+            self.guide_tab = Some(GuideTab::Usb);
         }
     }
 
@@ -617,10 +695,18 @@ impl Studio {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(label("USB needs ADB. Wi-Fi works without it.").color(INK))
                             .on_hover_text(
-                                r"Install Android Platform Tools (adb). FeatherCam checks PATH, platform-tools under ANDROID_HOME or ANDROID_SDK_ROOT, %LOCALAPPDATA%\Android\Sdk\platform-tools, and Scoop's adb and android-clt folders. It uses adb forward to route a local Windows port to port 47470 on the phone.",
+                                r"Install Android Platform Tools (adb). FeatherCam checks PATH, platform-tools under ANDROID_HOME or ANDROID_SDK_ROOT, %LOCALAPPDATA%\Android\Sdk\platform-tools, %LOCALAPPDATA%\FeatherCam\platform-tools, and Scoop's adb and android-clt folders. It uses adb forward to route a local Windows port to port 47470 on the phone.",
                             );
-                        copy_command(ui, "scoop install adb");
+                        if self.adb_installing() {
+                            ui.label(label("Downloading ADB..."));
+                        } else if button(ui, "Install ADB", ButtonStyle::Primary).clicked() {
+                            self.start_adb_install();
+                        }
+                        copy_command(ui, "winget install --id Google.PlatformTools -e");
                     });
+                    if let Some(error) = &self.adb_install_error {
+                        ui.add(egui::Label::new(label(error.as_str()).color(INK)).wrap());
+                    }
                 }
             });
         ui.add_space(6.0);
@@ -983,7 +1069,7 @@ impl Studio {
         self.render_studio(ctx, snapshot);
         self.updates.show(ctx);
         self.show_diagnostics(ctx, snapshot);
-        guide::show_guide(ctx, &mut self.guide_tab);
+        guide::show_guide(ctx, self, snapshot);
     }
 
     fn render_studio(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
@@ -1009,6 +1095,7 @@ impl Studio {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 self.devices(ui, snapshot);
+                                self.setup_progress(ui, snapshot);
                                 self.guidance(ui, &snapshot.telemetry);
                                 if let Some(error) = snapshot.telemetry.last_error.as_deref()
                                     && snapshot.connection_error.is_none()
@@ -1019,7 +1106,7 @@ impl Studio {
                                 self.controls.show(
                                     ui,
                                     &self.receiver,
-                                    snapshot.capabilities.as_ref(),
+                                    snapshot,
                                     &mut self.settings,
                                 );
                             });
@@ -1042,7 +1129,6 @@ impl Studio {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         self.devices(ui, snapshot);
-                        self.guidance(ui, &snapshot.telemetry);
                         let width = ui.available_width();
                         let ratio = snapshot
                             .preview
@@ -1051,6 +1137,7 @@ impl Studio {
                         let height = (width * ratio).min(height_limit);
                         self.preview_toolbar(ui, snapshot);
                         self.viewfinder(ui, snapshot, vec2(width, height));
+                        self.guidance(ui, &snapshot.telemetry);
                         if let Some(error) = snapshot.telemetry.last_error.as_deref()
                             && snapshot.connection_error.is_none()
                         {
@@ -1066,7 +1153,7 @@ impl Studio {
                                     self.controls.show(
                                         ui,
                                         &self.receiver,
-                                        snapshot.capabilities.as_ref(),
+                                        snapshot,
                                         &mut self.settings,
                                     );
                                 });
@@ -1086,7 +1173,12 @@ impl eframe::App for Studio {
             self.receiver.set_driver_registered(registered);
             snapshot.telemetry.driver_registered = registered;
         }
+        self.poll_adb_install();
+        if self.adb_install.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
         self.restore_phone_settings(&snapshot);
+        self.sync_microphone(&snapshot);
         self.controls
             .synchronize_phone(snapshot.capabilities.as_ref());
         let visible = self.update_window(ctx, &snapshot);
@@ -1104,6 +1196,10 @@ impl eframe::App for Studio {
                 .set_portrait_passthrough(self.settings.portrait_passthrough);
             self.receiver
                 .set_auto_orientation(self.settings.auto_orientation);
+            if self.settings.audio_output != previous.audio_output {
+                self.receiver
+                    .set_audio_output(self.settings.audio_output.clone());
+            }
             self.settings_writer.save(&self.settings);
         }
         if !visible || minimized {
@@ -1232,6 +1328,7 @@ mod tests {
             fps: 30,
             bitrate_kbps: 3500,
             output_rotation: None,
+            microphone: true,
         };
         assert_eq!(saved_format(&settings, &phone), None);
         let settings = Config {
@@ -1265,8 +1362,11 @@ mod tests {
             restored_session: None,
             restore_pending: false,
             restore_format_after_camera: None,
+            microphone_requested: None,
             installer: Some(PathBuf::from(r"D:\FeatherCam\driver\install.ps1")),
             installer_error: false,
+            adb_install: None,
+            adb_install_error: None,
             next_driver_check: Instant::now(),
             usb: None,
             wifi: None,

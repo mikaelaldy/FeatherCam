@@ -64,6 +64,7 @@ pub fn install(ctx: &egui::Context) {
         visuals.popup_shadow = egui::epaint::Shadow::NONE;
         visuals.selection.bg_fill = RAISED;
         visuals.selection.stroke = Stroke::new(1.0_f32, PRIMARY);
+        visuals.hyperlink_color = PRIMARY;
         for widgets in [
             &mut visuals.widgets.noninteractive,
             &mut visuals.widgets.inactive,
@@ -89,7 +90,7 @@ pub fn install(ctx: &egui::Context) {
     });
 }
 
-fn weight() -> FontFamily {
+pub fn weight() -> FontFamily {
     FontFamily::Name("Segoe UI semibold".into())
 }
 
@@ -329,6 +330,16 @@ pub fn divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     hairline(ui, rect, false);
     ui.add_space(gap);
+}
+
+pub fn bar(ui: &mut Ui, fraction: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+    ui.painter().rect_filled(rect, 2, RAISED);
+    let fraction = fraction.clamp(0.0, 1.0);
+    if fraction > 0.0 {
+        let filled = Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height()));
+        ui.painter().rect_filled(filled, 2, color);
+    }
 }
 
 pub fn dot(ui: &mut Ui, color: Color32) {

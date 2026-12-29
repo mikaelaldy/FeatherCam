@@ -87,6 +87,11 @@ internal class StreamServer(
         client?.offerPriority(frame)
     }
 
+    fun sendAudio(frame: Protocol.Frame) {
+        val client = synchronized(lock) { peer }
+        client?.offerAudio(frame)
+    }
+
     fun publish(frame: Protocol.Frame): Boolean = synchronized(lock) {
         if (frame.type == Protocol.CONFIG) {
             config = frame
@@ -183,6 +188,7 @@ internal class StreamServer(
         private val available = lock.newCondition()
         private val heartbeats = ArrayDeque<Protocol.Frame>()
         private val controls = ArrayDeque<Protocol.Frame>()
+        private val audio = ArrayDeque<Protocol.Frame>()
         private val video = ArrayDeque<Protocol.Frame>()
         private var priorityBytes = 0
         private var config: Protocol.Frame? = null
@@ -216,6 +222,15 @@ internal class StreamServer(
             available.signal()
         }
 
+        // Keep at most 80 ms of audio queued. Older chunks are dropped so live
+        // speech never lags behind a congested video socket.
+        fun offerAudio(frame: Protocol.Frame) = lock.withLock {
+            if (closed) return@withLock
+            if (audio.size >= AUDIO_QUEUE_LIMIT) audio.removeFirst()
+            audio.addLast(frame)
+            available.signal()
+        }
+
         // Once a delta is dropped, later deltas are undecodable until the next IDR.
         fun offerVideo(frame: Protocol.Frame): Boolean = lock.withLock {
             if (closed || (waitingForIdr && frame.type != Protocol.IDR)) return false
@@ -242,6 +257,7 @@ internal class StreamServer(
                     config = null
                     return it
                 }
+                audio.removeFirstOrNull()?.let { return it }
                 video.removeFirstOrNull()?.let { return it }
                 available.await()
             }
@@ -254,11 +270,16 @@ internal class StreamServer(
                 closed = true
                 heartbeats.clear()
                 controls.clear()
+                audio.clear()
                 video.clear()
                 config = null
                 available.signalAll()
             }
             runCatching { socket.close() }
         }
+    }
+
+    private companion object {
+        const val AUDIO_QUEUE_LIMIT = 4
     }
 }

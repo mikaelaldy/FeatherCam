@@ -1,9 +1,9 @@
 use super::widgets::*;
-use eframe::egui::{CollapsingHeader, Grid, Ui, vec2};
+use eframe::egui::{CollapsingHeader, Grid, Label, Ui, vec2};
 use feathercam_desktop::{
     config::{Config, Preset},
     protocol::{CameraCapability, ClientControl},
-    transport::{PhoneCapabilities, Receiver},
+    transport::{ConnectionState, PhoneCapabilities, Receiver, Snapshot},
     vcam::{FrameTransform, Rotation},
 };
 
@@ -60,9 +60,10 @@ impl Controls {
         &mut self,
         ui: &mut Ui,
         receiver: &Receiver,
-        info: Option<&PhoneCapabilities>,
+        snapshot: &Snapshot,
         settings: &mut Config,
     ) {
+        let info = snapshot.capabilities.as_ref();
         let active = info.and_then(|info| {
             info.cameras
                 .iter()
@@ -153,7 +154,103 @@ impl Controls {
                 toggle(ui, "Start in tray", &mut settings.start_minimized)
                     .on_hover_text("Open in the system tray on the next launch");
             });
+            divider(ui);
+            Self::microphone(ui, receiver, snapshot, settings);
         });
+    }
+
+    fn microphone(ui: &mut Ui, receiver: &Receiver, snapshot: &Snapshot, settings: &mut Config) {
+        let telemetry = &snapshot.telemetry;
+        ui.horizontal(|ui| {
+            heading(ui, "Microphone");
+            right(ui, |ui| {
+                if button(
+                    ui,
+                    "Phone mic",
+                    ButtonStyle::Pill(settings.phone_microphone),
+                )
+                .on_hover_text("Stream the phone's microphone to this PC")
+                .clicked()
+                {
+                    settings.phone_microphone = !settings.phone_microphone;
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label(label("Play through"));
+            let current = settings
+                .audio_output
+                .clone()
+                .unwrap_or_else(|| "System default".into());
+            let width = (ui.available_width() - 120.0).max(70.0);
+            combo(ui, "audio-output", &current, width, |ui| {
+                if ui
+                    .selectable_label(settings.audio_output.is_none(), body("System default"))
+                    .clicked()
+                {
+                    settings.audio_output = None;
+                }
+                for device in &snapshot.audio.devices {
+                    let selected = settings.audio_output.as_deref() == Some(device.as_str());
+                    if ui.selectable_label(selected, body(device)).clicked() {
+                        settings.audio_output = Some(device.clone());
+                    }
+                }
+            });
+            if button(ui, "Refresh", ButtonStyle::SegmentAction).clicked() {
+                receiver.refresh_audio_devices();
+            }
+        });
+        let connected = telemetry.connection_state == ConnectionState::Connected;
+        let available = telemetry.audio_available;
+        if !settings.phone_microphone {
+            ui.label(label(
+                "Off. Turn on Phone mic to send the phone microphone to this PC.",
+            ));
+            return;
+        }
+        if let Some(error) = &telemetry.audio_error {
+            ui.add(Label::new(label(error).color(INK)).wrap());
+        }
+        if telemetry.audio_enabled {
+            let status = match snapshot.audio.active.as_deref() {
+                Some(device) => format!("Streaming from phone to {device}"),
+                None => "Streaming from phone".into(),
+            };
+            ui.horizontal_wrapped(|ui| {
+                dot(ui, SAGE);
+                ui.label(label(status).color(INK));
+            });
+            bar(ui, telemetry.audio_level, SAGE);
+        } else if !connected {
+            ui.label(label("Connect a phone to use its microphone."));
+        } else if available == Some(false) {
+            ui.label(
+                label("Update the FeatherCam app on your phone to stream its microphone.")
+                    .color(INK),
+            );
+        } else if telemetry.audio_error.is_none() && available.is_some() {
+            ui.label(label("Starting the phone microphone..."));
+        }
+        if let Some(error) = &snapshot.audio.error {
+            ui.add(Label::new(label(error).color(INK)).wrap());
+        }
+        let effective_output = snapshot
+            .audio
+            .active
+            .as_deref()
+            .or(settings.audio_output.as_deref());
+        if effective_output.is_some_and(is_virtual_audio) {
+            ui.label(label(
+                "The cable's output appears as a microphone in OBS, Zoom, or Discord.",
+            ));
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(label("To use it as a mic in OBS or Zoom, install"));
+                ui.hyperlink_to(label("VB-CABLE").color(INK), "https://vb-audio.com/Cable/");
+                ui.label(label("and choose CABLE Input here."));
+            });
+        }
     }
 
     fn orientation_and_framing(
@@ -340,6 +437,22 @@ impl Controls {
             enabled: self.blackout,
         });
     }
+}
+
+fn is_virtual_audio(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "cable input",
+        "cable-a",
+        "cable-b",
+        "voicemeeter input",
+        "voicemeeter aux input",
+        "virtual cable",
+        "virtual audio",
+        "scream",
+    ]
+    .iter()
+    .any(|needle| name.contains(needle))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

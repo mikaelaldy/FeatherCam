@@ -16,6 +16,8 @@ pub enum MessageType {
     H264Delta = 0x03,
     ControlJson = 0x04,
     Heartbeat = 0x05,
+    /// Raw PCM s16le mono at 48 kHz captured by the phone microphone.
+    AudioPcm = 0x06,
 }
 
 impl TryFrom<u8> for MessageType {
@@ -28,6 +30,7 @@ impl TryFrom<u8> for MessageType {
             0x03 => Ok(Self::H264Delta),
             0x04 => Ok(Self::ControlJson),
             0x05 => Ok(Self::Heartbeat),
+            0x06 => Ok(Self::AudioPcm),
             other => Err(ProtocolError::InvalidMessageType(other)),
         }
     }
